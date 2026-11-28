@@ -15,7 +15,6 @@ import {
   Key,
   ShieldAlert,
   Fingerprint,
-  Smartphone,
   RefreshCw,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
@@ -51,95 +50,11 @@ type SecurityOTPPurpose =
   | "pin_reset"
   | "biometric_settings_change";
 
-type BiometricSettingAction =
-  | "biometric_main_enable"
-  | "biometric_main_disable"
+type TransactionBiometricAction =
   | "biometric_transactions_enable"
   | "biometric_transactions_disable";
 
 type BiometricFlowStep = "enroll_key" | "otp";
-
-const DEVICE_ID_STORAGE_KEYS = ["vevupay_device_id", "device_id"] as const;
-const LEGACY_BIOMETRIC_PREF_KEY = "vevupay_biometric_login_pref";
-const UNIFIED_BIOMETRIC_PREF_KEY = "vevupay_biometric_pref";
-
-function readStoredDeviceId(): string {
-  try {
-    for (const key of DEVICE_ID_STORAGE_KEYS) {
-      const value = localStorage.getItem(key);
-      if (typeof value === "string" && value.trim()) {
-        return value.trim();
-      }
-    }
-
-    const rawUnified = localStorage.getItem(UNIFIED_BIOMETRIC_PREF_KEY);
-    if (rawUnified) {
-      const parsed = JSON.parse(rawUnified);
-      if (typeof parsed?.deviceId === "string" && parsed.deviceId.trim()) {
-        return parsed.deviceId.trim();
-      }
-    }
-
-    const rawLegacy = localStorage.getItem(LEGACY_BIOMETRIC_PREF_KEY);
-    if (rawLegacy) {
-      const parsed = JSON.parse(rawLegacy);
-      if (typeof parsed?.deviceId === "string" && parsed.deviceId.trim()) {
-        return parsed.deviceId.trim();
-      }
-    }
-  } catch {
-    // Ignore storage read errors.
-  }
-
-  return "";
-}
-
-function syncDeviceAndBiometricStorage(params: {
-  email?: string | null;
-  deviceId?: string | null;
-  enabled: boolean;
-}) {
-  const cleanEmail = (params.email || "").trim().toLowerCase();
-  const cleanDeviceId = (params.deviceId || readStoredDeviceId() || "").trim();
-
-  try {
-    if (cleanDeviceId) {
-      for (const key of DEVICE_ID_STORAGE_KEYS) {
-        localStorage.setItem(key, cleanDeviceId);
-      }
-    }
-
-    if (params.enabled && cleanDeviceId) {
-      localStorage.setItem(
-        UNIFIED_BIOMETRIC_PREF_KEY,
-        JSON.stringify({
-          email: cleanEmail,
-          deviceId: cleanDeviceId,
-          enabled: true,
-        }),
-      );
-      localStorage.setItem(
-        LEGACY_BIOMETRIC_PREF_KEY,
-        JSON.stringify({
-          email: cleanEmail,
-          deviceId: cleanDeviceId,
-        }),
-      );
-    } else {
-      localStorage.setItem(
-        UNIFIED_BIOMETRIC_PREF_KEY,
-        JSON.stringify({
-          email: cleanEmail,
-          deviceId: cleanDeviceId,
-          enabled: false,
-        }),
-      );
-      localStorage.removeItem(LEGACY_BIOMETRIC_PREF_KEY);
-    }
-  } catch {
-    // Ignore storage write errors.
-  }
-}
 
 function sanitizeErrorMessage(raw: unknown, fallback: string): string {
   if (typeof raw === "string") {
@@ -296,16 +211,13 @@ function SecurityPage() {
 
   const [securityLoadError, setSecurityLoadError] = useState("");
 
-  // BIOMETRIC SETTINGS & ENROLLMENT STATES
+  // TRANSACTION BIOMETRIC SETTINGS & ENROLLMENT STATES
 
   const [biometricLoading, setBiometricLoading] = useState(true);
   const [biometricRefreshing, setBiometricRefreshing] = useState(false);
   const [biometricError, setBiometricError] = useState("");
   const [biometricSettings, setBiometricSettings] = useState<any>(null);
-  const [deviceId, setDeviceId] = useState<string | null>(() => {
-    const cached = readStoredDeviceId();
-    return cached || null;
-  });
+  const [deviceId, setDeviceId] = useState<string | null>(null);
   const [nativeBiometric, setNativeBiometric] = useState<{
     available: boolean;
     strongBiometry: boolean;
@@ -313,7 +225,7 @@ function SecurityPage() {
   } | null>(null);
 
   const [pendingBiometricAction, setPendingBiometricAction] =
-    useState<BiometricSettingAction | null>(null);
+    useState<TransactionBiometricAction | null>(null);
   const [biometricFlowStep, setBiometricFlowStep] =
     useState<BiometricFlowStep>("otp");
   const [biometricAccountPassword, setBiometricAccountPassword] = useState("");
@@ -428,15 +340,8 @@ function SecurityPage() {
       ? await getNativeDeviceId().catch(() => null)
       : null;
 
-    const resolvedDeviceId = (
-      currentDeviceId ||
-      deviceId ||
-      readStoredDeviceId() ||
-      ""
-    ).trim();
-
-    if (resolvedDeviceId) {
-      setDeviceId(resolvedDeviceId);
+    if (currentDeviceId) {
+      setDeviceId(currentDeviceId);
     }
 
     const [settingsResult, availability] = await Promise.all([
@@ -444,7 +349,7 @@ function SecurityPage() {
         "device-management",
         {
           action: "get_biometric_settings",
-          ...(resolvedDeviceId ? { device_id: resolvedDeviceId } : {}),
+          ...(currentDeviceId ? { device_id: currentDeviceId } : {}),
         },
         { requireFreshToken: true },
       ),
@@ -459,19 +364,8 @@ function SecurityPage() {
     ]);
 
     requireSuccess(settingsResult, "Unable to retrieve biometric settings.");
-    const nextSettings = settingsResult.settings ?? settingsResult;
-    setBiometricSettings(nextSettings);
+    setBiometricSettings(settingsResult.settings ?? settingsResult);
     setNativeBiometric(availability);
-
-    const serverEnabled =
-      (nextSettings?.biometric_enabled ??
-        nextSettings?.biometrics_enabled) === true;
-
-    syncDeviceAndBiometricStorage({
-      email: user?.email,
-      deviceId: resolvedDeviceId,
-      enabled: serverEnabled,
-    });
   };
 
   useEffect(() => {
@@ -523,7 +417,7 @@ function SecurityPage() {
     );
   };
 
-  // BIOMETRIC ENROLLMENT & SETTING FLOW
+  // TRANSACTION BIOMETRIC ENROLLMENT & SETTING FLOW
 
   const resetBiometricFlow = () => {
     setPendingBiometricAction(null);
@@ -532,36 +426,6 @@ function SecurityPage() {
     setShowBiometricPw(false);
     setBiometricOtpCode("");
     setBiometricResendSeconds(0);
-  };
-
-  const syncBiometricLoginPref = (
-    action: BiometricSettingAction,
-    activeDeviceId: string,
-  ) => {
-    const cleanDeviceId = (activeDeviceId || readStoredDeviceId() || "").trim();
-
-    if (action === "biometric_main_enable") {
-      syncDeviceAndBiometricStorage({
-        email: user?.email,
-        deviceId: cleanDeviceId,
-        enabled: true,
-      });
-    } else if (action === "biometric_main_disable") {
-      syncDeviceAndBiometricStorage({
-        email: user?.email,
-        deviceId: cleanDeviceId,
-        enabled: false,
-      });
-    } else if (cleanDeviceId) {
-      const currentEnabled =
-        (biometricSettings?.biometric_enabled ??
-          biometricSettings?.biometrics_enabled) === true;
-      syncDeviceAndBiometricStorage({
-        email: user?.email,
-        deviceId: cleanDeviceId,
-        enabled: currentEnabled,
-      });
-    }
   };
 
   const sendBiometricOtp = async () => {
@@ -600,8 +464,8 @@ function SecurityPage() {
     }
   };
 
-  const startBiometricSettingFlow = async (
-    targetAction: BiometricSettingAction,
+  const startTransactionBiometricFlow = async (
+    targetAction: TransactionBiometricAction,
   ) => {
     if (!isNativeAndroid()) {
       toast.error("Open the VevuPay Android app to manage device biometrics.");
@@ -616,12 +480,8 @@ function SecurityPage() {
       return;
     }
 
-    const activeDeviceId = (
-      deviceId ||
-      (await getNativeDeviceId().catch(() => null)) ||
-      readStoredDeviceId() ||
-      ""
-    ).trim();
+    const activeDeviceId =
+      deviceId || (await getNativeDeviceId().catch(() => null));
 
     if (!activeDeviceId) {
       toast.error("Could not identify this Android device.");
@@ -629,50 +489,18 @@ function SecurityPage() {
     }
 
     setDeviceId(activeDeviceId);
-    syncDeviceAndBiometricStorage({
-      email: user?.email,
-      deviceId: activeDeviceId,
-      enabled:
-        (biometricSettings?.biometric_enabled ??
-          biometricSettings?.biometrics_enabled) === true,
-    });
 
     if (
       targetAction === "biometric_transactions_enable" &&
       !hasPin
     ) {
       toast.error(
-        "Set up a 6-digit Transaction PIN first as a backup before enabling transaction biometrics.",
+        "Set up a 6-digit Transaction PIN first as a backup before enabling biometrics for transactions.",
       );
       return;
     }
 
     if (
-      targetAction === "biometric_transactions_enable" &&
-      biometricSettings?.biometric_enabled !== true
-    ) {
-      toast.error("Enable account-wide biometric login first.");
-      return;
-    }
-
-    if (
-      (targetAction === "biometric_main_enable" ||
-        targetAction === "biometric_main_disable") &&
-      biometricSettings?.main_change_available_at &&
-      new Date(biometricSettings.main_change_available_at).getTime() >
-        Date.now()
-    ) {
-      toast.error(
-        `Account biometric login can be changed again on ${new Date(
-          biometricSettings.main_change_available_at,
-        ).toLocaleDateString()}.`,
-      );
-      return;
-    }
-
-    if (
-      (targetAction === "biometric_transactions_enable" ||
-        targetAction === "biometric_transactions_disable") &&
       typeof biometricSettings?.transaction_changes_remaining === "number" &&
       biometricSettings.transaction_changes_remaining <= 0
     ) {
@@ -703,17 +531,15 @@ function SecurityPage() {
       return;
     }
 
-    const activeDeviceId = (deviceId || readStoredDeviceId() || "").trim();
-    if (!activeDeviceId || biometricSubmitting) return;
+    if (!deviceId || biometricSubmitting) return;
 
-    setDeviceId(activeDeviceId);
     setBiometricSubmitting(true);
     try {
       const challengeRes = await invokeEdgeFunction(
         "device-management",
         {
           action: "issue_key_challenge",
-          device_id: activeDeviceId,
+          device_id: deviceId,
           current_password: biometricAccountPassword,
         },
         { requireFreshToken: true },
@@ -740,14 +566,14 @@ function SecurityPage() {
         challengeId: challengeRes.challenge_id,
         challenge: challengeRes.challenge,
         signedMessage,
-        deviceId: activeDeviceId,
+        deviceId,
       });
 
       const registerKeyRes = await invokeEdgeFunction(
         "device-management",
         {
           action: "enroll_public_key",
-          device_id: activeDeviceId,
+          device_id: deviceId,
           challenge_id: challengeRes.challenge_id,
           challenge: challengeRes.challenge,
           public_key_spki: enrolled.publicKeySpki,
@@ -757,14 +583,6 @@ function SecurityPage() {
       );
 
       requireSuccess(registerKeyRes, "Device key registration failed.");
-
-      syncDeviceAndBiometricStorage({
-        email: user?.email,
-        deviceId: activeDeviceId,
-        enabled:
-          (biometricSettings?.biometric_enabled ??
-            biometricSettings?.biometrics_enabled) === true,
-      });
 
       setBiometricSettings((prev: any) => ({
         ...prev,
@@ -793,14 +611,12 @@ function SecurityPage() {
       return;
     }
 
-    const activeDeviceId = (deviceId || readStoredDeviceId() || "").trim();
-    if (!user?.email || !activeDeviceId || !pendingBiometricAction) {
+    if (!user?.email || !deviceId || !pendingBiometricAction) {
       toast.error("Missing device or account session details.");
       return;
     }
 
     if (biometricSubmitting) return;
-    setDeviceId(activeDeviceId);
     setBiometricSubmitting(true);
 
     try {
@@ -819,7 +635,7 @@ function SecurityPage() {
         "device-management",
         {
           action: "issue_biometric_setting_challenge",
-          device_id: activeDeviceId,
+          device_id: deviceId,
           setting_action: pendingBiometricAction,
           otp_id: otpId,
         },
@@ -839,7 +655,7 @@ function SecurityPage() {
         "device-management",
         {
           action: "verify_biometric_setting_change",
-          device_id: activeDeviceId,
+          device_id: deviceId,
           setting_action: pendingBiometricAction,
           otp_id: otpId,
           challenge_id: challengeRes.challenge_id,
@@ -854,22 +670,11 @@ function SecurityPage() {
         "Could not verify biometric device signature.",
       );
 
-      syncBiometricLoginPref(pendingBiometricAction, activeDeviceId);
-
       if (finalizeRes.settings) {
-        const mergedSettings = {
-          ...biometricSettings,
+        setBiometricSettings((prev: any) => ({
+          ...prev,
           ...finalizeRes.settings,
-        };
-        setBiometricSettings(mergedSettings);
-        const updatedEnabled =
-          (mergedSettings?.biometric_enabled ??
-            mergedSettings?.biometrics_enabled) === true;
-        syncDeviceAndBiometricStorage({
-          email: user?.email,
-          deviceId: activeDeviceId,
-          enabled: updatedEnabled,
-        });
+        }));
       } else {
         await fetchBiometricState();
       }
@@ -1394,16 +1199,10 @@ function SecurityPage() {
     setPinResendSeconds(0);
   };
 
-  const accountBiometricEnabled =
-    (biometricSettings?.biometric_enabled ??
-      biometricSettings?.biometrics_enabled) === true;
-
   const transactionBiometricEnabled =
     biometricSettings?.transaction_biometrics_enabled === true;
 
-  const biometricActionLabels: Record<BiometricSettingAction, string> = {
-    biometric_main_enable: "Enable account-wide biometric login",
-    biometric_main_disable: "Disable account-wide biometric login",
+  const biometricActionLabels: Record<TransactionBiometricAction, string> = {
     biometric_transactions_enable:
       "Enable biometrics for purchases and transfers",
     biometric_transactions_disable:
@@ -1734,7 +1533,7 @@ function SecurityPage() {
         )}
       </div>
 
-      {/* BIOMETRIC SETTINGS SECTION */}
+      {/* BIOMETRIC SETTINGS SECTION (TRANSACTIONS ONLY) */}
       <section className="surface mb-4 p-6" aria-labelledby="biometric-settings-title">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -1743,10 +1542,10 @@ function SecurityPage() {
             </div>
             <div>
               <h2 id="biometric-settings-title" className="text-lg font-semibold">
-                Biometric Security
+                Biometrics for Transactions
               </h2>
               <p className="text-sm text-muted-foreground">
-                Use your device biometrics for account access and financial actions.
+                Use your device biometrics to authorize purchases and wallet transfers.
               </p>
             </div>
           </div>
@@ -1784,89 +1583,45 @@ function SecurityPage() {
           </div>
         ) : (
           <div className="mt-5 space-y-4">
-            {/* Account-Wide Biometric Login */}
             <div className="flex items-center justify-between gap-3 rounded-xl border border-border p-4">
-              <div className="flex items-center gap-3">
-                <Smartphone className="h-5 w-5 text-muted-foreground" />
-                <div>
-                  <p className="font-medium">Account-wide biometric login</p>
-                  <p className="text-xs text-muted-foreground">
-                    {accountBiometricEnabled
-                      ? "Enabled on your registered device"
-                      : "Currently disabled"}
+              <div>
+                <p className="font-medium">
+                  Enable biometrics for purchases and transfers
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Requires a 6-digit Transaction PIN fallback.
+                </p>
+                {typeof biometricSettings?.transaction_changes_remaining === "number" && (
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    Changes remaining this week:{" "}
+                    <strong>{biometricSettings.transaction_changes_remaining} of 3</strong>
                   </p>
-                </div>
+                )}
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex shrink-0 items-center gap-2">
                 <span
                   className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                    accountBiometricEnabled
+                    transactionBiometricEnabled
                       ? "bg-green-500/10 text-green-600"
                       : "bg-secondary text-muted-foreground"
                   }`}
                 >
-                  {accountBiometricEnabled ? "On" : "Off"}
+                  {transactionBiometricEnabled ? "On" : "Off"}
                 </span>
                 <button
                   type="button"
                   disabled={biometricSubmitting}
                   onClick={() =>
-                    void startBiometricSettingFlow(
-                      accountBiometricEnabled
-                        ? "biometric_main_disable"
-                        : "biometric_main_enable",
+                    void startTransactionBiometricFlow(
+                      transactionBiometricEnabled
+                        ? "biometric_transactions_disable"
+                        : "biometric_transactions_enable",
                     )
                   }
                   className="rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50"
                 >
-                  {accountBiometricEnabled ? "Disable" : "Enable"}
+                  {transactionBiometricEnabled ? "Disable" : "Enable"}
                 </button>
-              </div>
-            </div>
-
-            {/* Transaction Biometrics */}
-            <div className="rounded-xl border border-border p-4">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <p className="font-medium">
-                    Also use biometrics for purchases and transfers
-                  </p>
-                  <p className="mt-1 text-xs text-muted-foreground">
-                    One setting for both purchases and wallet transfers. Requires account biometrics and a 6-digit Transaction PIN fallback.
-                  </p>
-                  {typeof biometricSettings?.transaction_changes_remaining === "number" && (
-                    <p className="mt-1 text-xs text-muted-foreground">
-                      Changes remaining this week:{" "}
-                      <strong>{biometricSettings.transaction_changes_remaining} of 3</strong>
-                    </p>
-                  )}
-                </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  <span
-                    className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                      transactionBiometricEnabled
-                        ? "bg-green-500/10 text-green-600"
-                        : "bg-secondary text-muted-foreground"
-                    }`}
-                  >
-                    {transactionBiometricEnabled ? "On" : "Off"}
-                  </span>
-                  <input
-                    type="checkbox"
-                    checked={transactionBiometricEnabled}
-                    disabled={biometricSubmitting || !accountBiometricEnabled}
-                    onChange={(event) => {
-                      const nextState = event.target.checked;
-                      void startBiometricSettingFlow(
-                        nextState
-                          ? "biometric_transactions_enable"
-                          : "biometric_transactions_disable",
-                      );
-                    }}
-                    aria-label="Use biometrics for purchases and transfers"
-                    className="h-4 w-4 accent-primary disabled:opacity-50"
-                  />
-                </div>
               </div>
             </div>
 
