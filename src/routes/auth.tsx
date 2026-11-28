@@ -67,8 +67,15 @@ interface BiometricPref {
   enabled: boolean;
 }
 
-const DEVICE_ID_STORAGE_KEYS = ['vevupay_device_id', 'device_id'] as const;
+const DEVICE_ID_STORAGE_KEYS = [
+  'vevupay_device_id',
+  'device_id',
+  'biometric_device_id',
+  'vevupay_biometric_device_id',
+] as const;
+
 const BIOMETRIC_PREF_STORAGE_KEY = 'vevupay_biometric_pref';
+const LEGACY_BIOMETRIC_PREF_KEY = 'vevupay_biometric_login_pref';
 const MISSING_DEVICE_ID_MESSAGE =
   'No enrolled device ID found on this device. Sign in with email and password first.';
 
@@ -79,6 +86,30 @@ function readStoredDeviceId(): string {
       if (typeof val === 'string' && val.trim()) {
         return val.trim();
       }
+    }
+
+    const rawUnified = localStorage.getItem(BIOMETRIC_PREF_STORAGE_KEY);
+    if (rawUnified) {
+      const parsed = JSON.parse(rawUnified);
+      const fromUnified =
+        typeof parsed?.deviceId === 'string' && parsed.deviceId.trim()
+          ? parsed.deviceId.trim()
+          : typeof parsed?.device_id === 'string' && parsed.device_id.trim()
+          ? parsed.device_id.trim()
+          : '';
+      if (fromUnified) return fromUnified;
+    }
+
+    const rawLegacy = localStorage.getItem(LEGACY_BIOMETRIC_PREF_KEY);
+    if (rawLegacy) {
+      const parsed = JSON.parse(rawLegacy);
+      const fromLegacy =
+        typeof parsed?.deviceId === 'string' && parsed.deviceId.trim()
+          ? parsed.deviceId.trim()
+          : typeof parsed?.device_id === 'string' && parsed.device_id.trim()
+          ? parsed.device_id.trim()
+          : '';
+      if (fromLegacy) return fromLegacy;
     }
   } catch {
     // Ignore storage read errors.
@@ -115,16 +146,53 @@ function getOrCreatePersistentDeviceId(): string {
 
 function readSavedBiometricPref(): BiometricPref | null {
   try {
-    const raw = localStorage.getItem(BIOMETRIC_PREF_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object') {
-      return {
-        email: typeof parsed.email === 'string' ? parsed.email.trim().toLowerCase() : '',
-        deviceId: typeof parsed.deviceId === 'string' ? parsed.deviceId.trim() : '',
-        enabled: Boolean(parsed.enabled),
-      };
+    let parsedUnified: any = null;
+    let parsedLegacy: any = null;
+
+    const rawUnified = localStorage.getItem(BIOMETRIC_PREF_STORAGE_KEY);
+    if (rawUnified) {
+      parsedUnified = JSON.parse(rawUnified);
     }
+
+    const rawLegacy = localStorage.getItem(LEGACY_BIOMETRIC_PREF_KEY);
+    if (rawLegacy) {
+      parsedLegacy = JSON.parse(rawLegacy);
+    }
+
+    if (!parsedUnified && !parsedLegacy) return null;
+
+    const resolvedId = (
+      (typeof parsedUnified?.deviceId === 'string' && parsedUnified.deviceId.trim()) ||
+      (typeof parsedUnified?.device_id === 'string' && parsedUnified.device_id.trim()) ||
+      (typeof parsedLegacy?.deviceId === 'string' && parsedLegacy.deviceId.trim()) ||
+      (typeof parsedLegacy?.device_id === 'string' && parsedLegacy.device_id.trim()) ||
+      readStoredDeviceId()
+    ).trim();
+
+    const resolvedEmail = (
+      (typeof parsedUnified?.email === 'string' && parsedUnified.email.trim()) ||
+      (typeof parsedLegacy?.email === 'string' && parsedLegacy.email.trim()) ||
+      ''
+    ).toLowerCase();
+
+    const hasExplicitEnabled =
+      typeof parsedUnified?.enabled === 'boolean' ||
+      typeof parsedUnified?.biometric_enabled === 'boolean' ||
+      typeof parsedUnified?.isEnabled === 'boolean';
+
+    const resolvedEnabled = hasExplicitEnabled
+      ? Boolean(
+          parsedUnified?.enabled ??
+            parsedUnified?.biometric_enabled ??
+            parsedUnified?.isEnabled
+        )
+      : Boolean(parsedLegacy && resolvedId);
+
+    return {
+      email: resolvedEmail,
+      deviceId: resolvedId,
+      enabled: resolvedEnabled,
+    };
   } catch {
     // Ignore malformed biometric preference.
   }
@@ -140,17 +208,30 @@ function saveBiometricPref(loginEmail: string, enabled?: boolean): BiometricPref
       getOrCreatePersistentDeviceId()
   );
 
+  const nextEnabled =
+    typeof enabled === 'boolean'
+      ? enabled
+      : Boolean(existingPref?.enabled);
+
   const nextPref: BiometricPref = {
     email: normalizedEmail || existingPref?.email || '',
     deviceId: resolvedDeviceId,
-    enabled:
-      typeof enabled === 'boolean'
-        ? enabled
-        : Boolean(existingPref?.enabled),
+    enabled: nextEnabled,
   };
 
   try {
     localStorage.setItem(BIOMETRIC_PREF_STORAGE_KEY, JSON.stringify(nextPref));
+    if (nextEnabled && resolvedDeviceId) {
+      localStorage.setItem(
+        LEGACY_BIOMETRIC_PREF_KEY,
+        JSON.stringify({
+          email: nextPref.email,
+          deviceId: resolvedDeviceId,
+        })
+      );
+    } else if (!nextEnabled) {
+      localStorage.removeItem(LEGACY_BIOMETRIC_PREF_KEY);
+    }
   } catch {
     // Ignore storage write errors.
   }
@@ -584,8 +665,8 @@ function AuthPage() {
     setBusy(true);
     try {
       const targetEmail = (email || savedPref.email || '').trim().toLowerCase();
+      persistDeviceId(targetDeviceId);
       if (targetEmail) {
-        persistDeviceId(targetDeviceId);
         saveBiometricPref(targetEmail, true);
       }
 
@@ -594,6 +675,7 @@ function AuthPage() {
         {
           action: 'biometric_login',
           deviceId: targetDeviceId,
+          device_id: targetDeviceId,
           email: targetEmail || undefined,
         }
       );
