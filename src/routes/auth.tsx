@@ -11,6 +11,7 @@ import {
   KeyRound,
   Lock,
   ShieldAlert,
+  Fingerprint,
   LifeBuoy,
   X,
 } from 'lucide-react';
@@ -130,31 +131,31 @@ function readSavedBiometricPref(): BiometricPref | null {
   return null;
 }
 
-function saveBiometricPref(loginEmail: string, enabled?: boolean): string {
+function saveBiometricPref(loginEmail: string, enabled?: boolean): BiometricPref {
   const normalizedEmail = loginEmail.trim().toLowerCase();
   const existingPref = readSavedBiometricPref();
-  const resolvedDeviceId =
+  const resolvedDeviceId = persistDeviceId(
     readStoredDeviceId() ||
-    existingPref?.deviceId ||
-    getOrCreatePersistentDeviceId();
+      existingPref?.deviceId ||
+      getOrCreatePersistentDeviceId()
+  );
 
-  const cleanDeviceId = persistDeviceId(resolvedDeviceId);
+  const nextPref: BiometricPref = {
+    email: normalizedEmail || existingPref?.email || '',
+    deviceId: resolvedDeviceId,
+    enabled:
+      typeof enabled === 'boolean'
+        ? enabled
+        : Boolean(existingPref?.enabled),
+  };
 
   try {
-    const nextPref: BiometricPref = {
-      email: normalizedEmail || existingPref?.email || '',
-      deviceId: cleanDeviceId,
-      enabled:
-        typeof enabled === 'boolean'
-          ? enabled
-          : Boolean(existingPref?.enabled),
-    };
     localStorage.setItem(BIOMETRIC_PREF_STORAGE_KEY, JSON.stringify(nextPref));
   } catch {
     // Ignore storage write errors.
   }
 
-  return cleanDeviceId;
+  return nextPref;
 }
 
 function readPendingSignup(): {
@@ -217,13 +218,14 @@ function AuthPage() {
   const navigate = useNavigate();
 
   const initialPendingSignup = readPendingSignup();
+  const initialBiometricPref = readSavedBiometricPref();
 
   const [mode, setMode] = useState<Mode>(() =>
     initialPendingSignup ? 'signup-otp' : 'signin'
   );
 
   const [email, setEmail] = useState(
-    () => initialPendingSignup?.email || ''
+    () => initialPendingSignup?.email || initialBiometricPref?.email || ''
   );
 
   const [password, setPassword] = useState('');
@@ -564,15 +566,71 @@ function AuthPage() {
     return true;
   };
 
-  const handleBiometricSignInFallback = () => {
+  const handleBiometricSignIn = async () => {
+    if (busy || mode !== 'signin') return;
+
+    setErrorMessage(null);
+
     const savedPref = readSavedBiometricPref();
     const targetDeviceId = (
       savedPref?.deviceId || readStoredDeviceId()
     ).trim();
 
-    if (!targetDeviceId) {
-      setMode('signin');
+    if (!targetDeviceId || !savedPref?.enabled) {
       setErrorMessage(MISSING_DEVICE_ID_MESSAGE);
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const targetEmail = (email || savedPref.email || '').trim().toLowerCase();
+      if (targetEmail) {
+        persistDeviceId(targetDeviceId);
+        saveBiometricPref(targetEmail, true);
+      }
+
+      const res = await callPublicEdgeFunction<LoginRateLimitResponse>(
+        'device-management',
+        {
+          action: 'biometric_login',
+          deviceId: targetDeviceId,
+          email: targetEmail || undefined,
+        }
+      );
+
+      if (
+        !res?.success ||
+        !res?.session?.access_token ||
+        !res?.session?.refresh_token
+      ) {
+        throw new Error(
+          res?.error ||
+            'Biometric sign-in could not be completed. Sign in with email and password.'
+        );
+      }
+
+      const { data: sessionData, error: sessionError } =
+        await supabase.auth.setSession({
+          access_token: res.session.access_token,
+          refresh_token: res.session.refresh_token,
+        });
+
+      if (sessionError || !sessionData.user) {
+        throw new Error(
+          sessionError?.message || 'Unable to establish your session.'
+        );
+      }
+
+      toast.success('Welcome back!');
+      navigate({ to: '/dashboard', replace: true });
+    } catch (err: any) {
+      const msg = getSafeAuthError(
+        err,
+        'Biometric sign-in failed. Sign in with email and password.'
+      );
+      setErrorMessage(msg);
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -984,12 +1042,9 @@ function AuthPage() {
       }
     } catch (err: any) {
       setPassword('');
-      const msg = getSafeAuthError(err, 'Authentication failed');
-      if (msg === MISSING_DEVICE_ID_MESSAGE) {
-        handleBiometricSignInFallback();
-        return;
-      }
-      setErrorMessage(msg);
+      setErrorMessage(
+        getSafeAuthError(err, 'Authentication failed')
+      );
     } finally {
       setBusy(false);
     }
@@ -1358,6 +1413,18 @@ function AuthPage() {
                         'Create Account'
                       )}
                     </button>
+
+                    {mode === 'signin' && (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={handleBiometricSignIn}
+                        className="flex w-full items-center justify-center gap-2 rounded-xl border border-border bg-secondary/70 py-2.5 text-xs font-semibold text-foreground transition hover:bg-secondary disabled:opacity-50"
+                      >
+                        <Fingerprint className="h-4 w-4 text-primary" />
+                        Sign in with Fingerprint
+                      </button>
+                    )}
                   </form>
                 </>
               )}
