@@ -11,7 +11,6 @@ import {
   KeyRound,
   Lock,
   ShieldAlert,
-  Fingerprint,
   LifeBuoy,
   X,
 } from 'lucide-react';
@@ -34,7 +33,7 @@ export const Route = createFileRoute('/auth')({
       {
         name: 'description',
         content:
-          'Sign in to Vevu Pay (VevuPay) to pay electricity and cable bills, buy airtime and data bundles, get exam pins, and manage your wallet.',
+          'Sign in to Vevu Pay (VevuPay) to pay electricity and cable TV bills, buy airtime and data bundles, get exam pins, and manage your wallet.',
       },
     ],
   }),
@@ -59,184 +58,6 @@ interface LoginRateLimitResponse {
     access_token: string;
     refresh_token: string;
   };
-}
-
-interface BiometricPref {
-  email: string;
-  deviceId: string;
-  enabled: boolean;
-}
-
-const DEVICE_ID_STORAGE_KEYS = [
-  'vevupay_device_id',
-  'device_id',
-  'biometric_device_id',
-  'vevupay_biometric_device_id',
-] as const;
-
-const BIOMETRIC_PREF_STORAGE_KEY = 'vevupay_biometric_pref';
-const LEGACY_BIOMETRIC_PREF_KEY = 'vevupay_biometric_login_pref';
-const MISSING_DEVICE_ID_MESSAGE =
-  'No enrolled device ID found on this device. Sign in with email and password first.';
-
-function readStoredDeviceId(): string {
-  try {
-    for (const key of DEVICE_ID_STORAGE_KEYS) {
-      const val = localStorage.getItem(key);
-      if (typeof val === 'string' && val.trim()) {
-        return val.trim();
-      }
-    }
-
-    const rawUnified = localStorage.getItem(BIOMETRIC_PREF_STORAGE_KEY);
-    if (rawUnified) {
-      const parsed = JSON.parse(rawUnified);
-      const fromUnified =
-        typeof parsed?.deviceId === 'string' && parsed.deviceId.trim()
-          ? parsed.deviceId.trim()
-          : typeof parsed?.device_id === 'string' && parsed.device_id.trim()
-          ? parsed.device_id.trim()
-          : '';
-      if (fromUnified) return fromUnified;
-    }
-
-    const rawLegacy = localStorage.getItem(LEGACY_BIOMETRIC_PREF_KEY);
-    if (rawLegacy) {
-      const parsed = JSON.parse(rawLegacy);
-      const fromLegacy =
-        typeof parsed?.deviceId === 'string' && parsed.deviceId.trim()
-          ? parsed.deviceId.trim()
-          : typeof parsed?.device_id === 'string' && parsed.device_id.trim()
-          ? parsed.device_id.trim()
-          : '';
-      if (fromLegacy) return fromLegacy;
-    }
-  } catch {
-    // Ignore storage read errors.
-  }
-  return '';
-}
-
-function persistDeviceId(deviceId: string): string {
-  const normalized = deviceId.trim();
-  if (!normalized) return '';
-  try {
-    for (const key of DEVICE_ID_STORAGE_KEYS) {
-      localStorage.setItem(key, normalized);
-    }
-  } catch {
-    // Ignore storage write errors.
-  }
-  return normalized;
-}
-
-function getOrCreatePersistentDeviceId(): string {
-  const existing = readStoredDeviceId();
-  if (existing) {
-    return persistDeviceId(existing);
-  }
-
-  const generated =
-    typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
-      ? `vp-dev-${crypto.randomUUID()}`
-      : `vp-dev-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-
-  return persistDeviceId(generated);
-}
-
-function readSavedBiometricPref(): BiometricPref | null {
-  try {
-    let parsedUnified: any = null;
-    let parsedLegacy: any = null;
-
-    const rawUnified = localStorage.getItem(BIOMETRIC_PREF_STORAGE_KEY);
-    if (rawUnified) {
-      parsedUnified = JSON.parse(rawUnified);
-    }
-
-    const rawLegacy = localStorage.getItem(LEGACY_BIOMETRIC_PREF_KEY);
-    if (rawLegacy) {
-      parsedLegacy = JSON.parse(rawLegacy);
-    }
-
-    if (!parsedUnified && !parsedLegacy) return null;
-
-    const resolvedId = (
-      (typeof parsedUnified?.deviceId === 'string' && parsedUnified.deviceId.trim()) ||
-      (typeof parsedUnified?.device_id === 'string' && parsedUnified.device_id.trim()) ||
-      (typeof parsedLegacy?.deviceId === 'string' && parsedLegacy.deviceId.trim()) ||
-      (typeof parsedLegacy?.device_id === 'string' && parsedLegacy.device_id.trim()) ||
-      readStoredDeviceId()
-    ).trim();
-
-    const resolvedEmail = (
-      (typeof parsedUnified?.email === 'string' && parsedUnified.email.trim()) ||
-      (typeof parsedLegacy?.email === 'string' && parsedLegacy.email.trim()) ||
-      ''
-    ).toLowerCase();
-
-    const hasExplicitEnabled =
-      typeof parsedUnified?.enabled === 'boolean' ||
-      typeof parsedUnified?.biometric_enabled === 'boolean' ||
-      typeof parsedUnified?.isEnabled === 'boolean';
-
-    const resolvedEnabled = hasExplicitEnabled
-      ? Boolean(
-          parsedUnified?.enabled ??
-            parsedUnified?.biometric_enabled ??
-            parsedUnified?.isEnabled
-        )
-      : Boolean(parsedLegacy && resolvedId);
-
-    return {
-      email: resolvedEmail,
-      deviceId: resolvedId,
-      enabled: resolvedEnabled,
-    };
-  } catch {
-    // Ignore malformed biometric preference.
-  }
-  return null;
-}
-
-function saveBiometricPref(loginEmail: string, enabled?: boolean): BiometricPref {
-  const normalizedEmail = loginEmail.trim().toLowerCase();
-  const existingPref = readSavedBiometricPref();
-  const resolvedDeviceId = persistDeviceId(
-    readStoredDeviceId() ||
-      existingPref?.deviceId ||
-      getOrCreatePersistentDeviceId()
-  );
-
-  const nextEnabled =
-    typeof enabled === 'boolean'
-      ? enabled
-      : Boolean(existingPref?.enabled);
-
-  const nextPref: BiometricPref = {
-    email: normalizedEmail || existingPref?.email || '',
-    deviceId: resolvedDeviceId,
-    enabled: nextEnabled,
-  };
-
-  try {
-    localStorage.setItem(BIOMETRIC_PREF_STORAGE_KEY, JSON.stringify(nextPref));
-    if (nextEnabled && resolvedDeviceId) {
-      localStorage.setItem(
-        LEGACY_BIOMETRIC_PREF_KEY,
-        JSON.stringify({
-          email: nextPref.email,
-          deviceId: resolvedDeviceId,
-        })
-      );
-    } else if (!nextEnabled) {
-      localStorage.removeItem(LEGACY_BIOMETRIC_PREF_KEY);
-    }
-  } catch {
-    // Ignore storage write errors.
-  }
-
-  return nextPref;
 }
 
 function readPendingSignup(): {
@@ -299,14 +120,13 @@ function AuthPage() {
   const navigate = useNavigate();
 
   const initialPendingSignup = readPendingSignup();
-  const initialBiometricPref = readSavedBiometricPref();
 
   const [mode, setMode] = useState<Mode>(() =>
     initialPendingSignup ? 'signup-otp' : 'signin'
   );
 
   const [email, setEmail] = useState(
-    () => initialPendingSignup?.email || initialBiometricPref?.email || ''
+    () => initialPendingSignup?.email || ''
   );
 
   const [password, setPassword] = useState('');
@@ -636,8 +456,6 @@ function AuthPage() {
       return false;
     }
 
-    saveBiometricPref(loginEmail);
-
     if (options?.onPostVerifySuccess) {
       await options.onPostVerifySuccess(signedInUser.id);
     }
@@ -645,75 +463,6 @@ function AuthPage() {
     clearSensitiveFields();
 
     return true;
-  };
-
-  const handleBiometricSignIn = async () => {
-    if (busy || mode !== 'signin') return;
-
-    setErrorMessage(null);
-
-    const savedPref = readSavedBiometricPref();
-    const targetDeviceId = (
-      savedPref?.deviceId || readStoredDeviceId()
-    ).trim();
-
-    if (!targetDeviceId || !savedPref?.enabled) {
-      setErrorMessage(MISSING_DEVICE_ID_MESSAGE);
-      return;
-    }
-
-    setBusy(true);
-    try {
-      const targetEmail = (email || savedPref.email || '').trim().toLowerCase();
-      persistDeviceId(targetDeviceId);
-      if (targetEmail) {
-        saveBiometricPref(targetEmail, true);
-      }
-
-      const res = await callPublicEdgeFunction<LoginRateLimitResponse>(
-        'device-management',
-        {
-          action: 'biometric_login',
-          deviceId: targetDeviceId,
-          device_id: targetDeviceId,
-          email: targetEmail || undefined,
-        }
-      );
-
-      if (
-        !res?.success ||
-        !res?.session?.access_token ||
-        !res?.session?.refresh_token
-      ) {
-        throw new Error(
-          res?.error ||
-            'Biometric sign-in could not be completed. Sign in with email and password.'
-        );
-      }
-
-      const { data: sessionData, error: sessionError } =
-        await supabase.auth.setSession({
-          access_token: res.session.access_token,
-          refresh_token: res.session.refresh_token,
-        });
-
-      if (sessionError || !sessionData.user) {
-        throw new Error(
-          sessionError?.message || 'Unable to establish your session.'
-        );
-      }
-
-      toast.success('Welcome back!');
-      navigate({ to: '/dashboard', replace: true });
-    } catch (err: any) {
-      const msg = getSafeAuthError(
-        err,
-        'Biometric sign-in failed. Sign in with email and password.'
-      );
-      setErrorMessage(msg);
-    } finally {
-      setBusy(false);
-    }
   };
 
   const handleTriggerSignupOTP = async (signupEmail: string) => {
@@ -1495,18 +1244,6 @@ function AuthPage() {
                         'Create Account'
                       )}
                     </button>
-
-                    {mode === 'signin' && (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={handleBiometricSignIn}
-                        className="flex w-full items-center justify-center gap-2 rounded-xl border border-border bg-secondary/70 py-2.5 text-xs font-semibold text-foreground transition hover:bg-secondary disabled:opacity-50"
-                      >
-                        <Fingerprint className="h-4 w-4 text-primary" />
-                        Sign in with Fingerprint
-                      </button>
-                    )}
                   </form>
                 </>
               )}
