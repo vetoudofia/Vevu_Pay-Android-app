@@ -224,43 +224,48 @@ function AuthPage() {
     return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
   };
 
+  // Auto-login / restore existing verified session when returning to /auth
   useEffect(() => {
     let active = true;
 
-    if (!isLoading && user) {
-      supabase
-        .from('profiles')
-        .select('is_verified, is_frozen')
-        .eq('id', user.id)
-        .maybeSingle()
-        .then(async ({ data, error }) => {
-          if (!active) return;
-          if (error) return;
+    if (isLoading || !user) return;
 
-          if (data?.is_frozen) {
-            await supabase.auth.signOut({ scope: 'local' });
-            clearSupabaseClientStorage({ includeAccountKeys: true });
-            clearAuthFlowStorage();
-            clearSensitiveFields();
+    supabase
+      .from('profiles')
+      .select('is_verified, is_frozen')
+      .eq('id', user.id)
+      .maybeSingle()
+      .then(async ({ data, error }) => {
+        if (!active) return;
 
-            toast.error(
-              'This account is currently frozen. Please contact support at vevupaysecurity@gmail.com to unfreeze it.'
-            );
+        // If a transient network error happens while checking profile, keep the session
+        // and let the user into /dashboard rather than signing them out.
+        if (error) {
+          clearSensitiveFields();
+          navigate({ to: '/dashboard', replace: true });
+          return;
+        }
 
-            return;
-          }
+        if (data?.is_frozen) {
+          await supabase.auth.signOut({ scope: 'local' });
+          clearSupabaseClientStorage({ includeAccountKeys: true });
+          clearAuthFlowStorage();
+          clearSensitiveFields();
 
-          if (data?.is_verified) {
-            clearSensitiveFields();
-            navigate({ to: '/dashboard', replace: true });
-          } else {
-            if (!readPendingSignup()) {
-              await supabase.auth.signOut({ scope: 'local' });
-              clearSupabaseClientStorage({ includeAccountKeys: false });
-            }
-          }
-        });
-    }
+          toast.error(
+            'This account is currently frozen. Please contact support at vevupaysecurity@gmail.com to unfreeze it.'
+          );
+          return;
+        }
+
+        if (data?.is_verified !== false) {
+          clearSensitiveFields();
+          navigate({ to: '/dashboard', replace: true });
+        } else if (!readPendingSignup()) {
+          setEmail((user.email || '').toLowerCase());
+          setMode('signup-unverified');
+        }
+      });
 
     return () => {
       active = false;
@@ -440,7 +445,7 @@ function AuthPage() {
       return false;
     }
 
-    if (profileErr || profile?.is_verified === false) {
+    if (!profileErr && profile?.is_verified === false) {
       await supabase.auth.signOut({ scope: 'local' });
       clearSupabaseClientStorage({ includeAccountKeys: false });
 
@@ -964,6 +969,17 @@ function AuthPage() {
       )}
     </button>
   );
+
+  if (isLoading || user) {
+    return (
+      <div className="flex min-h-screen w-full items-center justify-center bg-background text-foreground">
+        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          <Loader2 className="h-5 w-5 animate-spin text-primary" />
+          <span>Restoring your session...</span>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen w-full bg-background text-foreground">
