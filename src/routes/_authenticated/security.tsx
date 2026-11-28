@@ -1,3 +1,5 @@
+// src/routes/_authenticated/security.tsx
+
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -57,7 +59,87 @@ type BiometricSettingAction =
 
 type BiometricFlowStep = "enroll_key" | "otp";
 
-const BIOMETRIC_PREF_KEY = "vevupay_biometric_login_pref";
+const DEVICE_ID_STORAGE_KEYS = ["vevupay_device_id", "device_id"] as const;
+const LEGACY_BIOMETRIC_PREF_KEY = "vevupay_biometric_login_pref";
+const UNIFIED_BIOMETRIC_PREF_KEY = "vevupay_biometric_pref";
+
+function readStoredDeviceId(): string {
+  try {
+    for (const key of DEVICE_ID_STORAGE_KEYS) {
+      const value = localStorage.getItem(key);
+      if (typeof value === "string" && value.trim()) {
+        return value.trim();
+      }
+    }
+
+    const rawUnified = localStorage.getItem(UNIFIED_BIOMETRIC_PREF_KEY);
+    if (rawUnified) {
+      const parsed = JSON.parse(rawUnified);
+      if (typeof parsed?.deviceId === "string" && parsed.deviceId.trim()) {
+        return parsed.deviceId.trim();
+      }
+    }
+
+    const rawLegacy = localStorage.getItem(LEGACY_BIOMETRIC_PREF_KEY);
+    if (rawLegacy) {
+      const parsed = JSON.parse(rawLegacy);
+      if (typeof parsed?.deviceId === "string" && parsed.deviceId.trim()) {
+        return parsed.deviceId.trim();
+      }
+    }
+  } catch {
+    // Ignore storage read errors.
+  }
+
+  return "";
+}
+
+function syncDeviceAndBiometricStorage(params: {
+  email?: string | null;
+  deviceId?: string | null;
+  enabled: boolean;
+}) {
+  const cleanEmail = (params.email || "").trim().toLowerCase();
+  const cleanDeviceId = (params.deviceId || readStoredDeviceId() || "").trim();
+
+  try {
+    if (cleanDeviceId) {
+      for (const key of DEVICE_ID_STORAGE_KEYS) {
+        localStorage.setItem(key, cleanDeviceId);
+      }
+    }
+
+    if (params.enabled && cleanDeviceId) {
+      localStorage.setItem(
+        UNIFIED_BIOMETRIC_PREF_KEY,
+        JSON.stringify({
+          email: cleanEmail,
+          deviceId: cleanDeviceId,
+          enabled: true,
+        }),
+      );
+      localStorage.setItem(
+        LEGACY_BIOMETRIC_PREF_KEY,
+        JSON.stringify({
+          email: cleanEmail,
+          deviceId: cleanDeviceId,
+        }),
+      );
+    } else {
+      localStorage.setItem(
+        UNIFIED_BIOMETRIC_PREF_KEY,
+        JSON.stringify({
+          email: cleanEmail,
+          deviceId: cleanDeviceId,
+          enabled: false,
+        }),
+      );
+      localStorage.removeItem(LEGACY_BIOMETRIC_PREF_KEY);
+    }
+  } catch {
+    // Ignore storage write errors.
+  }
+}
 
 function sanitizeErrorMessage(raw: unknown, fallback: string): string {
   if (typeof raw === "string") {
@@ -220,7 +302,10 @@ function SecurityPage() {
   const [biometricRefreshing, setBiometricRefreshing] = useState(false);
   const [biometricError, setBiometricError] = useState("");
   const [biometricSettings, setBiometricSettings] = useState<any>(null);
-  const [deviceId, setDeviceId] = useState<string | null>(null);
+  const [deviceId, setDeviceId] = useState<string | null>(() => {
+    const cached = readStoredDeviceId();
+    return cached || null;
+  });
   const [nativeBiometric, setNativeBiometric] = useState<{
     available: boolean;
     strongBiometry: boolean;
@@ -343,8 +428,15 @@ function SecurityPage() {
       ? await getNativeDeviceId().catch(() => null)
       : null;
 
-    if (currentDeviceId) {
-      setDeviceId(currentDeviceId);
+    const resolvedDeviceId = (
+      currentDeviceId ||
+      deviceId ||
+      readStoredDeviceId() ||
+      ""
+    ).trim();
+
+    if (resolvedDeviceId) {
+      setDeviceId(resolvedDeviceId);
     }
 
     const [settingsResult, availability] = await Promise.all([
@@ -352,7 +444,7 @@ function SecurityPage() {
         "device-management",
         {
           action: "get_biometric_settings",
-          ...(currentDeviceId ? { device_id: currentDeviceId } : {}),
+          ...(resolvedDeviceId ? { device_id: resolvedDeviceId } : {}),
         },
         { requireFreshToken: true },
       ),
@@ -367,8 +459,19 @@ function SecurityPage() {
     ]);
 
     requireSuccess(settingsResult, "Unable to retrieve biometric settings.");
-    setBiometricSettings(settingsResult.settings ?? settingsResult);
+    const nextSettings = settingsResult.settings ?? settingsResult;
+    setBiometricSettings(nextSettings);
     setNativeBiometric(availability);
+
+    const serverEnabled =
+      (nextSettings?.biometric_enabled ??
+        nextSettings?.biometrics_enabled) === true;
+
+    syncDeviceAndBiometricStorage({
+      email: user?.email,
+      deviceId: resolvedDeviceId,
+      enabled: serverEnabled,
+    });
   };
 
   useEffect(() => {
@@ -435,22 +538,29 @@ function SecurityPage() {
     action: BiometricSettingAction,
     activeDeviceId: string,
   ) => {
-    if (!user?.email) return;
+    const cleanDeviceId = (activeDeviceId || readStoredDeviceId() || "").trim();
 
-    try {
-      if (action === "biometric_main_enable") {
-        localStorage.setItem(
-          BIOMETRIC_PREF_KEY,
-          JSON.stringify({
-            email: user.email.trim().toLowerCase(),
-            deviceId: activeDeviceId,
-          }),
-        );
-      } else if (action === "biometric_main_disable") {
-        localStorage.removeItem(BIOMETRIC_PREF_KEY);
-      }
-    } catch {
-      // Ignore storage errors.
+    if (action === "biometric_main_enable") {
+      syncDeviceAndBiometricStorage({
+        email: user?.email,
+        deviceId: cleanDeviceId,
+        enabled: true,
+      });
+    } else if (action === "biometric_main_disable") {
+      syncDeviceAndBiometricStorage({
+        email: user?.email,
+        deviceId: cleanDeviceId,
+        enabled: false,
+      });
+    } else if (cleanDeviceId) {
+      const currentEnabled =
+        (biometricSettings?.biometric_enabled ??
+          biometricSettings?.biometrics_enabled) === true;
+      syncDeviceAndBiometricStorage({
+        email: user?.email,
+        deviceId: cleanDeviceId,
+        enabled: currentEnabled,
+      });
     }
   };
 
@@ -506,8 +616,12 @@ function SecurityPage() {
       return;
     }
 
-    const activeDeviceId =
-      deviceId || (await getNativeDeviceId().catch(() => null));
+    const activeDeviceId = (
+      deviceId ||
+      (await getNativeDeviceId().catch(() => null)) ||
+      readStoredDeviceId() ||
+      ""
+    ).trim();
 
     if (!activeDeviceId) {
       toast.error("Could not identify this Android device.");
@@ -515,6 +629,13 @@ function SecurityPage() {
     }
 
     setDeviceId(activeDeviceId);
+    syncDeviceAndBiometricStorage({
+      email: user?.email,
+      deviceId: activeDeviceId,
+      enabled:
+        (biometricSettings?.biometric_enabled ??
+          biometricSettings?.biometrics_enabled) === true,
+    });
 
     if (
       targetAction === "biometric_transactions_enable" &&
@@ -582,15 +703,17 @@ function SecurityPage() {
       return;
     }
 
-    if (!deviceId || biometricSubmitting) return;
+    const activeDeviceId = (deviceId || readStoredDeviceId() || "").trim();
+    if (!activeDeviceId || biometricSubmitting) return;
 
+    setDeviceId(activeDeviceId);
     setBiometricSubmitting(true);
     try {
       const challengeRes = await invokeEdgeFunction(
         "device-management",
         {
           action: "issue_key_challenge",
-          device_id: deviceId,
+          device_id: activeDeviceId,
           current_password: biometricAccountPassword,
         },
         { requireFreshToken: true },
@@ -617,14 +740,14 @@ function SecurityPage() {
         challengeId: challengeRes.challenge_id,
         challenge: challengeRes.challenge,
         signedMessage,
-        deviceId,
+        deviceId: activeDeviceId,
       });
 
       const registerKeyRes = await invokeEdgeFunction(
         "device-management",
         {
           action: "enroll_public_key",
-          device_id: deviceId,
+          device_id: activeDeviceId,
           challenge_id: challengeRes.challenge_id,
           challenge: challengeRes.challenge,
           public_key_spki: enrolled.publicKeySpki,
@@ -634,6 +757,14 @@ function SecurityPage() {
       );
 
       requireSuccess(registerKeyRes, "Device key registration failed.");
+
+      syncDeviceAndBiometricStorage({
+        email: user?.email,
+        deviceId: activeDeviceId,
+        enabled:
+          (biometricSettings?.biometric_enabled ??
+            biometricSettings?.biometrics_enabled) === true,
+      });
 
       setBiometricSettings((prev: any) => ({
         ...prev,
@@ -662,12 +793,14 @@ function SecurityPage() {
       return;
     }
 
-    if (!user?.email || !deviceId || !pendingBiometricAction) {
+    const activeDeviceId = (deviceId || readStoredDeviceId() || "").trim();
+    if (!user?.email || !activeDeviceId || !pendingBiometricAction) {
       toast.error("Missing device or account session details.");
       return;
     }
 
     if (biometricSubmitting) return;
+    setDeviceId(activeDeviceId);
     setBiometricSubmitting(true);
 
     try {
@@ -686,7 +819,7 @@ function SecurityPage() {
         "device-management",
         {
           action: "issue_biometric_setting_challenge",
-          device_id: deviceId,
+          device_id: activeDeviceId,
           setting_action: pendingBiometricAction,
           otp_id: otpId,
         },
@@ -706,7 +839,7 @@ function SecurityPage() {
         "device-management",
         {
           action: "verify_biometric_setting_change",
-          device_id: deviceId,
+          device_id: activeDeviceId,
           setting_action: pendingBiometricAction,
           otp_id: otpId,
           challenge_id: challengeRes.challenge_id,
@@ -721,13 +854,22 @@ function SecurityPage() {
         "Could not verify biometric device signature.",
       );
 
-      syncBiometricLoginPref(pendingBiometricAction, deviceId);
+      syncBiometricLoginPref(pendingBiometricAction, activeDeviceId);
 
       if (finalizeRes.settings) {
-        setBiometricSettings((prev: any) => ({
-          ...prev,
+        const mergedSettings = {
+          ...biometricSettings,
           ...finalizeRes.settings,
-        }));
+        };
+        setBiometricSettings(mergedSettings);
+        const updatedEnabled =
+          (mergedSettings?.biometric_enabled ??
+            mergedSettings?.biometrics_enabled) === true;
+        syncDeviceAndBiometricStorage({
+          email: user?.email,
+          deviceId: activeDeviceId,
+          enabled: updatedEnabled,
+        });
       } else {
         await fetchBiometricState();
       }
