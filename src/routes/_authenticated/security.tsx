@@ -22,6 +22,13 @@ import {
   enrollTransactionBiometricKey,
   signTransactionMessage,
 } from "@/lib/device-biometrics";
+import {
+  hasStoredBiometricCredential,
+  storeBiometricCredential,
+  clearBiometricCredential,
+  getDeviceName,
+  authenticateWithBiometrics,
+} from "@/lib/biometrics";
 
 export const Route = createFileRoute("/_authenticated/security")({
   validateSearch: (search: Record<string, unknown>) => ({
@@ -217,6 +224,16 @@ function SecurityPage() {
   const [bioOtpResendSecs, setBioOtpResendSecs] = useState(0);
   const [bioError, setBioError] = useState<string | null>(null);
 
+  // SIGN-IN BIOMETRICS STATES
+
+  const [loginBioFetching, setLoginBioFetching] = useState(true);
+  const [loginBioEnabled, setLoginBioEnabled] = useState(false);
+  const [loginBioBusy, setLoginBioBusy] = useState(false);
+  const [loginBioModal, setLoginBioModal] = useState<"none" | "password">("none");
+  const [loginBioPassword, setLoginBioPassword] = useState("");
+  const [loginBioPendingAction, setLoginBioPendingAction] = useState<"enable" | "disable" | null>(null);
+  const [loginBioError, setLoginBioError] = useState<string | null>(null);
+
   // COUNTDOWN TIMERS
 
   useEffect(() => {
@@ -314,7 +331,7 @@ function SecurityPage() {
     };
   }, [user?.id, setupPin]);
 
-  // FETCH BIOMETRIC SETTINGS
+  // FETCH TRANSACTION BIOMETRIC SETTINGS
 
   useEffect(() => {
     if (!user) {
@@ -351,7 +368,29 @@ function SecurityPage() {
     };
   }, [user?.id]);
 
-  // SHARED OTP VERIFICATION STEP (SETS verified_at ON email_otps)
+  // FETCH SIGN-IN BIOMETRIC STATUS (from Keychain)
+
+  useEffect(() => {
+    if (!user) {
+      setLoginBioFetching(false);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      setLoginBioFetching(true);
+      try {
+        const stored = await hasStoredBiometricCredential();
+        if (!cancelled) setLoginBioEnabled(stored);
+      } finally {
+        if (!cancelled) setLoginBioFetching(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
+
+  // SHARED OTP VERIFICATION STEP
 
   const verifyEmailOtp = async (
     emailAddress: string,
@@ -400,8 +439,6 @@ function SecurityPage() {
 
     return true;
   };
-
-  // SEND PASSWORD OTP
 
   const sendPasswordOTP = async () => {
     if (!user?.email) {
@@ -456,8 +493,6 @@ function SecurityPage() {
       setLoadingPassword(false);
     }
   };
-
-  // CHANGE OR RESET PASSWORD WITH OTP
 
   const handleVerifyAndChangePassword = async (
     e: React.FormEvent,
@@ -870,7 +905,7 @@ function SecurityPage() {
     setPinResendSeconds(0);
   };
 
-  // TRANSACTION BIOMETRICS HANDLERS
+  // TRANSACTION BIOMETRICS HANDLERS (OTP REQUIRED)
 
   const startBioFlow = (action: "enable" | "disable") => {
     setBioPendingAction(action);
@@ -1007,6 +1042,82 @@ function SecurityPage() {
       setBioModal("otp");
     } finally {
       setBioBusy(false);
+    }
+  };
+
+  // SIGN-IN BIOMETRICS HANDLERS (PASSWORD ONLY, NO OTP)
+
+  const startLoginBioFlow = (action: "enable" | "disable") => {
+    setLoginBioPendingAction(action);
+    setLoginBioModal("password");
+    setLoginBioPassword("");
+    setLoginBioError(null);
+  };
+
+  const closeLoginBioModal = () => {
+    if (loginBioBusy) return;
+    setLoginBioModal("none");
+    setLoginBioPassword("");
+    setLoginBioPendingAction(null);
+    setLoginBioError(null);
+  };
+
+  const handleLoginBioSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!loginBioPendingAction || !loginBioPassword || loginBioBusy) return;
+    setLoginBioError(null);
+    setLoginBioBusy(true);
+
+    try {
+      // Password re-auth — refreshes JWT so register-biometric-login's
+      // 60-second freshness window passes. No OTP needed.
+      const { error: reauthErr } = await supabase.auth.signInWithPassword({
+        email: user!.email!,
+        password: loginBioPassword,
+      });
+      if (reauthErr) {
+        throw new Error("Incorrect password. Please try again.");
+      }
+
+      const deviceId = getDeviceId();
+      const deviceName = getDeviceName();
+
+      if (loginBioPendingAction === "enable") {
+        // Prompt biometrics first so we know the user can actually do it
+        await authenticateWithBiometrics("Enable biometric sign-in for VevuPay");
+
+        const { data, error } = await supabase.functions.invoke(
+          "register-biometric-login",
+          {
+            body: {
+              action: "register",
+              device_id: deviceId,
+              device_name: deviceName,
+            },
+          },
+        );
+        if (error || !data?.success || !data?.credential_token) {
+          throw new Error(data?.error || "Could not register this device.");
+        }
+        await storeBiometricCredential(deviceId, data.credential_token);
+        setLoginBioEnabled(true);
+        toast.success("Biometric sign-in enabled for this device.");
+      } else {
+        await supabase.functions.invoke("register-biometric-login", {
+          body: { action: "disable", device_id: deviceId },
+        });
+        await clearBiometricCredential();
+        setLoginBioEnabled(false);
+        toast.success("Biometric sign-in disabled for this device.");
+      }
+
+      setLoginBioModal("none");
+      setLoginBioPassword("");
+      setLoginBioPendingAction(null);
+    } catch (err: any) {
+      setLoginBioError(err?.message || "Could not update biometric sign-in.");
+    } finally {
+      setLoginBioBusy(false);
     }
   };
 
@@ -1581,7 +1692,7 @@ function SecurityPage() {
         )}
       </div>
 
-      {/* TRANSACTION BIOMETRICS SECTION */}
+      {/* TRANSACTION BIOMETRICS SECTION (OTP REQUIRED) */}
 
       <div className="surface mb-4 p-6">
         <div className="flex items-center justify-between gap-4">
@@ -1623,9 +1734,51 @@ function SecurityPage() {
             You'll be prompted for your fingerprint each time you make a purchase. You can always fall back to PIN in the purchase screen.
           </p>
         )}
+        {!bioEnabled && bioAttestationVerified && (
+          <p className="mt-3 text-xs text-muted-foreground">
+            Requires password and email verification code to enable.
+          </p>
+        )}
       </div>
 
-      {/* BIOMETRIC FLOW MODAL */}
+      {/* SIGN-IN BIOMETRICS SECTION (PASSWORD ONLY) */}
+
+      <div className="surface mb-4 p-6">
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <Fingerprint className="h-5 w-5 text-primary" />
+            <div>
+              <h2 className="text-lg font-semibold">Sign-In Biometrics</h2>
+              <p className="text-sm text-muted-foreground">
+                {loginBioFetching
+                  ? "Loading status..."
+                  : loginBioEnabled
+                    ? "Enabled — sign in with fingerprint"
+                    : "Skip typing your password on this device"}
+              </p>
+            </div>
+          </div>
+          {!loginBioFetching && (
+            <button
+              type="button"
+              onClick={() => startLoginBioFlow(loginBioEnabled ? "disable" : "enable")}
+              disabled={loginBioBusy}
+              className={`rounded-lg px-4 py-2 text-sm font-medium transition disabled:opacity-50 ${
+                loginBioEnabled
+                  ? "bg-secondary text-foreground hover:bg-secondary/80"
+                  : "bg-primary text-primary-foreground hover:opacity-90"
+              }`}
+            >
+              {loginBioBusy ? "Please wait..." : loginBioEnabled ? "Disable" : "Enable"}
+            </button>
+          )}
+        </div>
+        <p className="mt-3 text-xs text-muted-foreground">
+          Independent from transaction biometrics. Only requires your password to set up — no email verification code needed.
+        </p>
+      </div>
+
+      {/* TRANSACTION BIOMETRICS FLOW MODAL */}
 
       {bioModal !== "none" && (
         <div
@@ -1750,6 +1903,62 @@ function SecurityPage() {
                 </p>
               </div>
             )}
+          </div>
+        </div>
+      )}
+
+      {/* SIGN-IN BIOMETRICS PASSWORD MODAL */}
+
+      {loginBioModal !== "none" && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          className="fixed inset-0 z-[120] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          onClick={loginBioBusy ? undefined : closeLoginBioModal}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-border bg-card p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <form onSubmit={handleLoginBioSubmit} className="space-y-4">
+              <div className="mx-auto mb-2 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/15 text-primary">
+                <Lock className="h-6 w-6" />
+              </div>
+              <h3 className="text-center text-lg font-bold">Confirm your identity</h3>
+              <p className="text-center text-sm text-muted-foreground">
+                Enter your password to {loginBioPendingAction === "enable" ? "enable" : "disable"} biometric sign-in.
+              </p>
+              <input
+                type="password"
+                autoFocus
+                autoComplete="current-password"
+                value={loginBioPassword}
+                onChange={(e) => setLoginBioPassword(e.target.value)}
+                placeholder="Current password"
+                className="input-field"
+                disabled={loginBioBusy}
+              />
+              {loginBioError && (
+                <p className="text-xs text-destructive">{loginBioError}</p>
+              )}
+              <div className="flex gap-3">
+                <button
+                  type="button"
+                  onClick={closeLoginBioModal}
+                  disabled={loginBioBusy}
+                  className="flex-1 rounded-xl bg-secondary py-3 text-sm font-semibold"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={loginBioBusy || !loginBioPassword}
+                  className="flex-1 rounded-xl bg-primary py-3 text-sm font-bold text-primary-foreground disabled:opacity-50"
+                >
+                  {loginBioBusy ? "Please wait..." : "Continue"}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}
