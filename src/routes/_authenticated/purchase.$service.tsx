@@ -321,7 +321,6 @@ function PurchasePage() {
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [transactionPin, setTransactionPin] = useState("");
   const [pinError, setPinError] = useState<string | null>(null);
-  const pinInputRef = useRef<HTMLInputElement>(null);
 
   const [biometricChoiceOpen, setBiometricChoiceOpen] = useState(false);
   const [biometricChoiceAction, setBiometricChoiceAction] = useState<"fingerprint" | "pin" | null>(null);
@@ -2210,7 +2209,7 @@ function PurchasePage() {
         </div>
       )}
 
-      {/* --- TRANSACTION PIN MODAL (numeric keyboard forced) --- */}
+      {/* --- TRANSACTION PIN MODAL (custom on-screen numeric keypad) --- */}
       {pinModalOpen && (
         <div
           role="dialog"
@@ -2220,14 +2219,14 @@ function PurchasePage() {
           onClick={() => !loading && closePinModal()}
         >
           <div
-            className="w-full max-w-sm bg-card rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col animate-in slide-in-from-bottom-8 duration-300"
+            className="w-full max-w-sm max-h-[92vh] overflow-y-auto bg-card rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col animate-in slide-in-from-bottom-8 duration-300"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="p-6 text-center border-b border-border/50">
-              <div className="mx-auto w-12 h-12 bg-primary/10 rounded-full flex items-center justify-center mb-3">
+            <div className="p-5 text-center border-b border-border/50">
+              <div className="mx-auto w-11 h-11 bg-primary/10 rounded-full flex items-center justify-center mb-2.5">
                 <ShieldAlert className="h-6 w-6 text-primary" />
               </div>
-              <h3 className="text-xl font-bold text-foreground">Enter Transaction PIN</h3>
+              <h3 className="text-lg font-bold text-foreground">Enter Transaction PIN</h3>
               <p className="text-sm text-muted-foreground mt-1">
                 Confirm payment of{" "}
                 <span className="font-bold text-foreground">₦{walletChargePreview.toLocaleString()}</span> for{" "}
@@ -2235,72 +2234,104 @@ function PurchasePage() {
               </p>
             </div>
 
-            <div className="p-6">
-              <div>
-                <div
-                  className="relative flex justify-center gap-2 sm:gap-3 cursor-text"
-                  onClick={() => pinInputRef.current?.focus()}
-                >
-                  <input
-                    ref={pinInputRef}
-                    type="tel"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    maxLength={6}
-                    value={transactionPin}
-                    onChange={(e) => {
-                      setPinError(null);
-                      setTransactionPin(e.target.value.replace(/\D/g, "").slice(0, 6));
-                    }}
-                    onKeyDown={(e) => {
-                      const allowed = ["Backspace", "Delete", "Tab", "Enter", "ArrowLeft", "ArrowRight", "Home", "End"];
-                      if (allowed.includes(e.key)) return;
-                      if (!/^\d$/.test(e.key)) e.preventDefault();
-                    }}
-                    className="absolute inset-0 z-10 h-full w-full cursor-pointer bg-transparent text-transparent caret-transparent"
-                    autoFocus
-                    aria-label="Transaction PIN"
-                    autoComplete="one-time-code"
-                    name="vevu_secure_txn_pin"
-                  />
-                  {[...Array(6)].map((_, i) => (
-                    <div
-                      key={i}
-                      className={`w-10 h-12 sm:w-12 sm:h-14 flex items-center justify-center text-xl font-bold rounded-xl border-2 transition-all duration-200 ${
-                        transactionPin.length === i
-                          ? "border-primary bg-primary/5 shadow-[0_0_0_4px_hsl(var(--primary)/0.1)]"
-                          : transactionPin.length > i
-                          ? "border-primary/50 bg-primary/10 text-primary"
-                          : "border-border bg-secondary text-foreground"
-                      }`}
-                    >
-                      {transactionPin.length > i ? "•" : ""}
-                    </div>
-                  ))}
-                </div>
-                {pinError && (
-                  <div role="alert" className="mt-4 p-3 rounded-lg bg-destructive/10 text-destructive text-sm text-center flex items-center justify-center gap-2">
-                    <AlertCircle className="h-4 w-4 shrink-0" /> {pinError}
+            <div className="p-5 space-y-4">
+              <div className="flex justify-center gap-2 sm:gap-2.5" aria-label="PIN digits">
+                {[...Array(6)].map((_, i) => (
+                  <div
+                    key={i}
+                    className={`w-10 h-12 flex items-center justify-center text-xl font-bold rounded-xl border-2 transition-all duration-150 ${
+                      transactionPin.length === i
+                        ? "border-primary bg-primary/5 shadow-[0_0_0_3px_hsl(var(--primary)/0.12)]"
+                        : transactionPin.length > i
+                        ? "border-primary/50 bg-primary/10 text-primary"
+                        : "border-border bg-secondary text-foreground"
+                    }`}
+                  >
+                    {transactionPin.length > i ? "•" : ""}
                   </div>
-                )}
-                <div className="mt-8 flex gap-3">
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={closePinModal}
-                    className="flex-1 py-3 rounded-xl bg-secondary text-foreground font-semibold hover:bg-secondary/80 transition disabled:opacity-50"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="button"
-                    onClick={confirmPurchase}
-                    disabled={loading || transactionPin.length !== 6}
-                    className="flex-[2] py-3 rounded-xl bg-primary text-primary-foreground font-bold shadow-md disabled:opacity-50 flex items-center justify-center gap-2 transition"
-                  >
-                    {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : "Confirm Payment"}
-                  </button>
+                ))}
+              </div>
+
+              {pinError && (
+                <div
+                  role="alert"
+                  className="p-2.5 rounded-lg bg-destructive/10 text-destructive text-xs text-center flex items-center justify-center gap-2"
+                >
+                  <AlertCircle className="h-4 w-4 shrink-0" /> {pinError}
                 </div>
+              )}
+
+              <div className="grid grid-cols-3 gap-2 select-none" role="group" aria-label="Numeric keypad">
+                {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((digit) => (
+                  <button
+                    key={digit}
+                    type="button"
+                    disabled={loading || transactionPin.length >= 6}
+                    onClick={() => {
+                      setPinError(null);
+                      setTransactionPin((prev) => (prev.length < 6 ? `${prev}${digit}` : prev));
+                    }}
+                    className="h-12 rounded-xl border border-border bg-secondary/80 text-lg font-bold text-foreground transition hover:bg-secondary active:scale-[0.98] disabled:opacity-50"
+                  >
+                    {digit}
+                  </button>
+                ))}
+
+                <button
+                  type="button"
+                  disabled={loading || transactionPin.length === 0}
+                  onClick={() => {
+                    setPinError(null);
+                    setTransactionPin("");
+                  }}
+                  className="h-12 rounded-xl border border-border bg-secondary/40 text-xs font-semibold text-muted-foreground transition hover:bg-secondary hover:text-foreground active:scale-[0.98] disabled:opacity-40"
+                >
+                  Clear
+                </button>
+
+                <button
+                  type="button"
+                  disabled={loading || transactionPin.length >= 6}
+                  onClick={() => {
+                    setPinError(null);
+                    setTransactionPin((prev) => (prev.length < 6 ? `${prev}0` : prev));
+                  }}
+                  className="h-12 rounded-xl border border-border bg-secondary/80 text-lg font-bold text-foreground transition hover:bg-secondary active:scale-[0.98] disabled:opacity-50"
+                >
+                  0
+                </button>
+
+                <button
+                  type="button"
+                  disabled={loading || transactionPin.length === 0}
+                  aria-label="Delete digit"
+                  onClick={() => {
+                    setPinError(null);
+                    setTransactionPin((prev) => prev.slice(0, -1));
+                  }}
+                  className="h-12 rounded-xl border border-border bg-secondary/40 text-xs font-semibold text-foreground transition hover:bg-secondary active:scale-[0.98] disabled:opacity-40"
+                >
+                  ⌫
+                </button>
+              </div>
+
+              <div className="pt-1 flex gap-3">
+                <button
+                  type="button"
+                  disabled={loading}
+                  onClick={closePinModal}
+                  className="flex-1 py-3 rounded-xl bg-secondary text-foreground font-semibold hover:bg-secondary/80 transition disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmPurchase}
+                  disabled={loading || transactionPin.length !== 6}
+                  className="flex-[2] py-3 rounded-xl bg-primary text-primary-foreground font-bold shadow-md disabled:opacity-50 flex items-center justify-center gap-2 transition"
+                >
+                  {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : "Confirm Payment"}
+                </button>
               </div>
             </div>
           </div>
