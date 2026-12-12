@@ -134,3 +134,10 @@ export async function getValidAccessToken(): Promise<string> {
 
   throw new Error("Your session is invalid or expired. Please sign in again.");
 }
+
+// ── Backwards-compatible re-exports ──────────────────────────────
+// `callEdgeFunction` and `callPublicEdgeFunction` moved to
+// `@/lib/edge-function`. Re-exporting here keeps older imports like
+// `from "@/lib/supabase"` working while the codebase migrates to the
+// canonical path.
+export { callEdgeFunction, callPublicEdgeFunction } from "./edge-function";
