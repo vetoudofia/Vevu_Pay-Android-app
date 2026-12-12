@@ -2228,7 +2228,7 @@ function PurchasePage() {
                 >
                   <input
                     ref={pinInputRef}
-                    type="tel"
+                    type="number"
                     inputMode="numeric"
                     pattern="[0-9]*"
                     maxLength={6}
@@ -2242,7 +2242,7 @@ function PurchasePage() {
                       if (allowed.includes(e.key)) return;
                       if (!/^\d$/.test(e.key)) e.preventDefault();
                     }}
-                    className="absolute inset-0 opacity-0 cursor-pointer"
+                    className="absolute inset-0 z-10 h-full w-full cursor-pointer bg-transparent text-transparent caret-transparent"
                     autoFocus
                     aria-label="Transaction PIN"
                     autoComplete="one-time-code"
