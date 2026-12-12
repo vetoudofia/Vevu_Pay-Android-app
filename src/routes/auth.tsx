@@ -807,7 +807,6 @@ function AuthPage() {
 
       const creds = await retrieveBiometricCredential();
       if (!creds) {
-        // Stale hint — clean up and ask for password
         await clearBiometricCredential();
         setBiometricReady(false);
         throw new Error(
@@ -826,7 +825,6 @@ function AuthPage() {
       });
 
       if (!res.success || !res.token_hash) {
-        // Invalid/expired/revoked — clean up
         if (/expired|disabled|unrecognized|invalid/i.test(res.error || '')) {
           await clearBiometricCredential();
           setBiometricReady(false);
@@ -1070,49 +1068,341 @@ function AuthPage() {
           </div>
         </div>
 
-        <div className="flex items-center justify-center px-4 py-12 sm:px-8">
-          <div className="w-full max-w-md">
-            <div className="mb-8 flex items-center gap-3 lg:hidden">
-              <Logo size={40} withWordmark />
-            </div>
+        <div className="flex flex-col px-4 py-12 sm:px-8">
+          <div className="flex flex-1 items-center justify-center">
+            <div className="w-full max-w-md">
+              <div className="mb-8 flex items-center gap-3 lg:hidden">
+                <Logo size={40} withWordmark />
+              </div>
 
-            <div className="surface p-6 sm:p-8">
-              <h1 className="text-2xl font-bold tracking-tight">
-                {mode === 'signin'
-                  ? 'Sign in to Vevu Pay'
-                  : mode === 'signup'
-                    ? 'Create Vevu Pay account'
-                    : mode === 'signup-unverified'
-                      ? 'Account Not Verified'
-                      : mode === 'signup-otp'
-                        ? 'Verify your email'
-                        : mode === 'forgot-password'
-                          ? 'Reset Password'
-                          : mode === 'otp-verify'
-                            ? 'Verify your email'
-                            : 'Create new password'}
-              </h1>
-
-              {(mode === 'signin' || mode === 'signup') && (
-                <p className="mt-1.5 text-xs text-muted-foreground">
+              <div className="surface p-6 sm:p-8">
+                <h1 className="text-2xl font-bold tracking-tight">
                   {mode === 'signin'
-                    ? 'Sign in to your VevuPay wallet to buy airtime, data, bills, and exam pins.'
-                    : 'Join Vevu Pay to pay bills, top up airtime & data, and earn rewards.'}
-                </p>
-              )}
+                    ? 'Sign in to Vevu Pay'
+                    : mode === 'signup'
+                      ? 'Create Vevu Pay account'
+                      : mode === 'signup-unverified'
+                        ? 'Account Not Verified'
+                        : mode === 'signup-otp'
+                          ? 'Verify your email'
+                          : mode === 'forgot-password'
+                            ? 'Reset Password'
+                            : mode === 'otp-verify'
+                              ? 'Verify your email'
+                              : 'Create new password'}
+                </h1>
 
-              {errorMessage && (
-                <div
-                  role="alert"
-                  className="mt-4 rounded-lg border border-destructive/20 bg-destructive/15 p-3 text-sm text-destructive"
-                >
-                  {errorMessage}
-                </div>
-              )}
+                {(mode === 'signin' || mode === 'signup') && (
+                  <p className="mt-1.5 text-xs text-muted-foreground">
+                    {mode === 'signin'
+                      ? 'Sign in to your VevuPay wallet to buy airtime, data, bills, and exam pins.'
+                      : 'Join Vevu Pay to pay bills, top up airtime & data, and earn rewards.'}
+                  </p>
+                )}
 
-              {(mode === 'signin' || mode === 'signup') && (
-                <>
-                  <div className="mt-5 grid grid-cols-2 gap-1 rounded-full bg-secondary/60 p-1">
+                {errorMessage && (
+                  <div
+                    role="alert"
+                    className="mt-4 rounded-lg border border-destructive/20 bg-destructive/15 p-3 text-sm text-destructive"
+                  >
+                    {errorMessage}
+                  </div>
+                )}
+
+                {(mode === 'signin' || mode === 'signup') && (
+                  <>
+                    <div className="mt-5 grid grid-cols-2 gap-1 rounded-full bg-secondary/60 p-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('signin');
+                          clearSensitiveFields();
+                          setErrorMessage(null);
+                        }}
+                        className={`rounded-full py-2 text-xs font-semibold transition ${
+                          mode === 'signin'
+                            ? 'bg-card text-foreground shadow'
+                            : 'text-muted-foreground'
+                        }`}
+                      >
+                        Sign in
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMode('signup');
+                          clearSensitiveFields();
+                          setErrorMessage(null);
+                        }}
+                        className={`rounded-full py-2 text-xs font-semibold transition ${
+                          mode === 'signup'
+                            ? 'bg-card text-foreground shadow'
+                            : 'text-muted-foreground'
+                        }`}
+                      >
+                        Sign up
+                      </button>
+                    </div>
+
+                    <form
+                      onSubmit={handleSignInOrSignUp}
+                      autoComplete="off"
+                      className="mt-5 space-y-3.5"
+                    >
+                      {mode === 'signup' && (
+                        <>
+                          <input
+                            required
+                            type="text"
+                            autoComplete="off"
+                            value={firstName}
+                            onChange={(e) => setFirstName(e.target.value)}
+                            className="input-field"
+                            placeholder="First Name"
+                          />
+
+                          <input
+                            type="text"
+                            autoComplete="off"
+                            value={middleName}
+                            onChange={(e) => setMiddleName(e.target.value)}
+                            className="input-field"
+                            placeholder="Middle Name (optional)"
+                          />
+
+                          <input
+                            required
+                            type="text"
+                            autoComplete="off"
+                            value={lastName}
+                            onChange={(e) => setLastName(e.target.value)}
+                            className="input-field"
+                            placeholder="Last Name"
+                          />
+
+                          <input
+                            type="text"
+                            autoComplete="off"
+                            value={referralCode}
+                            onChange={(e) =>
+                              setReferralCode(e.target.value.toUpperCase())
+                            }
+                            className="input-field"
+                            placeholder="Referral code (optional)"
+                          />
+                        </>
+                      )}
+
+                      <input
+                        required
+                        type="email"
+                        autoComplete="off"
+                        value={email}
+                        onChange={(e) => setEmail(e.target.value)}
+                        className="input-field"
+                        placeholder="Email address"
+                      />
+
+                      <div className="relative">
+                        <input
+                          required
+                          type={showPw ? 'text' : 'password'}
+                          autoComplete={
+                            mode === 'signup' ? 'new-password' : 'off'
+                          }
+                          value={password}
+                          onChange={(e) => setPassword(e.target.value)}
+                          className="input-field pr-10"
+                          placeholder="Password"
+                        />
+
+                        <button
+                          type="button"
+                          onClick={() => setShowPw(!showPw)}
+                          aria-label={showPw ? 'Hide password' : 'Show password'}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
+                        >
+                          {showPw ? (
+                            <EyeOff className="h-4 w-4" />
+                          ) : (
+                            <Eye className="h-4 w-4" />
+                          )}
+                        </button>
+                      </div>
+
+                      {mode === 'signin' && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSupportEmail(email || '');
+                              setShowSupportModal(true);
+                            }}
+                            className="flex items-center gap-1 font-medium text-muted-foreground transition-colors hover:text-primary"
+                          >
+                            <LifeBuoy className="h-3.5 w-3.5" />
+                            Having trouble signing in?
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setMode('forgot-password');
+                              clearSensitiveFields();
+                              setErrorMessage(null);
+                            }}
+                            className="font-semibold text-primary hover:underline"
+                          >
+                            Forgot password?
+                          </button>
+                        </div>
+                      )}
+
+                      {mode === 'signup' && (
+                        <>
+                          <div className="flex items-start gap-2.5 py-1">
+                            <input
+                              type="checkbox"
+                              id="terms"
+                              checked={agreedToTerms}
+                              onChange={(e) =>
+                                setAgreedToTerms(e.target.checked)
+                              }
+                              style={{
+                                accentColor: 'hsl(var(--primary))',
+                              }}
+                              className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-border"
+                            />
+
+                            <div className="text-xs leading-relaxed text-muted-foreground">
+                              I agree to the{' '}
+                              <button
+                                type="button"
+                                onClick={() => setLegalSlug('terms')}
+                                className="font-semibold text-primary underline-offset-4 hover:underline"
+                              >
+                                Terms &amp; Conditions
+                              </button>
+                              {' '}and{' '}
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setLegalSlug('privacy-policy')
+                                }
+                                className="font-semibold text-primary underline-offset-4 hover:underline"
+                              >
+                                Privacy Policy
+                              </button>
+                              .
+                            </div>
+                          </div>
+
+                          <div className="pt-1 text-center">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSupportEmail('');
+                                setShowSupportModal(true);
+                              }}
+                              className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-primary"
+                            >
+                              <LifeBuoy className="h-3.5 w-3.5" />
+                              Having trouble signing up? Contact support
+                            </button>
+                          </div>
+                        </>
+                      )}
+
+                      {mode === 'signin' && biometricReady && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={handleBiometricSignIn}
+                            disabled={biometricBusy || busy}
+                            className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl border border-primary/40 bg-primary/10 py-3 font-semibold text-primary transition hover:bg-primary/15 disabled:opacity-50"
+                          >
+                            {biometricBusy ? (
+                              <>
+                                <Loader2 className="h-4 w-4 animate-spin" />
+                                Verifying...
+                              </>
+                            ) : (
+                              <>
+                                <Fingerprint className="h-5 w-5" />
+                                Sign in with Biometrics
+                              </>
+                            )}
+                          </button>
+                          <div className="flex items-center gap-2 py-1 text-xs text-muted-foreground">
+                            <div className="flex-1 border-t border-border" />
+                            <span>or use password</span>
+                            <div className="flex-1 border-t border-border" />
+                          </div>
+                        </>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={busy}
+                        className="btn-primary mt-2 w-full py-3 disabled:opacity-50"
+                      >
+                        {busy ? (
+                          <Loader2 className="mx-auto h-4 w-4 animate-spin" />
+                        ) : mode === 'signin' ? (
+                          'Sign In'
+                        ) : (
+                          'Create Account'
+                        )}
+                      </button>
+                    </form>
+                  </>
+                )}
+
+                {mode === 'signup-unverified' && (
+                  <div className="mt-5 space-y-4 text-center">
+                    <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-500/10 text-amber-500">
+                      <ShieldAlert className="h-6 w-6" />
+                    </div>
+
+                    <p className="text-sm text-muted-foreground">
+                      You haven&apos;t verified your account yet. Please verify
+                      your email address (<strong>{email}</strong>) to access
+                      your wallet and features.
+                    </p>
+
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={async () => {
+                        if (busy) return;
+
+                        setBusy(true);
+
+                        try {
+                          await handleTriggerSignupOTP(
+                            email.trim().toLowerCase()
+                          );
+                        } catch (err: any) {
+                          setErrorMessage(
+                            getSafeAuthError(
+                              err,
+                              'Failed to send verification code'
+                            )
+                          );
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                      className="btn-primary w-full py-3 disabled:opacity-50"
+                    >
+                      {busy ? (
+                        <Loader2 className="mx-auto h-4 w-4 animate-spin" />
+                      ) : (
+                        'Verify First (Send Code)'
+                      )}
+                    </button>
+
                     <button
                       type="button"
                       onClick={() => {
@@ -1120,111 +1410,219 @@ function AuthPage() {
                         clearSensitiveFields();
                         setErrorMessage(null);
                       }}
-                      className={`rounded-full py-2 text-xs font-semibold transition ${
-                        mode === 'signin'
-                          ? 'bg-card text-foreground shadow'
-                          : 'text-muted-foreground'
-                      }`}
+                      className="w-full text-sm text-muted-foreground hover:text-foreground"
                     >
-                      Sign in
+                      Back to Sign In
+                    </button>
+                  </div>
+                )}
+
+                {mode === 'signup-otp' && (
+                  <form
+                    onSubmit={handleVerifySignupOTP}
+                    autoComplete="off"
+                    className="mt-5 space-y-4"
+                  >
+                    <p className="text-sm text-muted-foreground">
+                      We sent a 6-digit verification code to{' '}
+                      <strong>{email}</strong>. Enter the code below to activate
+                      your VevuPay account.
+                    </p>
+
+                    <SpamNotice />
+
+                    <div className="relative">
+                      <Mail className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+
+                      <input
+                        required
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={6}
+                        value={signupOtp}
+                        onChange={(e) =>
+                          setSignupOtp(e.target.value.replace(/\D/g, ''))
+                        }
+                        className="input-field pl-10 text-center text-lg tracking-widest"
+                        placeholder="000000"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={busy || signupOtp.length !== 6}
+                      className="btn-primary w-full py-3 disabled:opacity-50"
+                    >
+                      {busy ? (
+                        <Loader2 className="mx-auto h-4 w-4 animate-spin" />
+                      ) : (
+                        'Verify Email & Continue'
+                      )}
+                    </button>
+
+                    <ResendButton onClick={handleResendSignupOTP} />
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearAuthFlowStorage();
+                        setMode('signup');
+                        clearSensitiveFields();
+                        setErrorMessage(null);
+                        setResendSeconds(0);
+                      }}
+                      className="w-full text-sm text-muted-foreground hover:text-foreground"
+                    >
+                      Back to Sign Up
+                    </button>
+                  </form>
+                )}
+
+                {mode === 'forgot-password' && (
+                  <form
+                    onSubmit={handleSendOTP}
+                    autoComplete="off"
+                    className="mt-5 space-y-4"
+                  >
+                    <p className="text-sm text-muted-foreground">
+                      Enter your email address and we&apos;ll send you a 6-digit
+                      verification code if an account matches.
+                    </p>
+
+                    <div className="relative">
+                      <Mail className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+
+                      <input
+                        required
+                        type="email"
+                        autoComplete="off"
+                        value={forgotEmail}
+                        onChange={(e) => setForgotEmail(e.target.value)}
+                        className="input-field pl-10"
+                        placeholder="you@example.com"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={busy}
+                      className="btn-primary w-full py-3 disabled:opacity-50"
+                    >
+                      {busy ? (
+                        <Loader2 className="mx-auto h-4 w-4 animate-spin" />
+                      ) : (
+                        'Send Verification Code'
+                      )}
                     </button>
 
                     <button
                       type="button"
                       onClick={() => {
-                        setMode('signup');
+                        setMode('signin');
                         clearSensitiveFields();
                         setErrorMessage(null);
                       }}
-                      className={`rounded-full py-2 text-xs font-semibold transition ${
-                        mode === 'signup'
-                          ? 'bg-card text-foreground shadow'
-                          : 'text-muted-foreground'
-                      }`}
+                      className="w-full text-sm text-muted-foreground hover:text-foreground"
                     >
-                      Sign up
+                      Back to Sign In
                     </button>
-                  </div>
+                  </form>
+                )}
 
+                {mode === 'otp-verify' && (
                   <form
-                    onSubmit={handleSignInOrSignUp}
+                    onSubmit={handleVerifyOTP}
                     autoComplete="off"
-                    className="mt-5 space-y-3.5"
+                    className="mt-5 space-y-4"
                   >
-                    {mode === 'signup' && (
-                      <>
-                        <input
-                          required
-                          type="text"
-                          autoComplete="off"
-                          value={firstName}
-                          onChange={(e) => setFirstName(e.target.value)}
-                          className="input-field"
-                          placeholder="First Name"
-                        />
+                    <p className="text-sm text-muted-foreground">
+                      If an account matches <strong>{forgotEmail}</strong>, a
+                      6-digit code was sent. Enter it below.
+                    </p>
 
-                        <input
-                          type="text"
-                          autoComplete="off"
-                          value={middleName}
-                          onChange={(e) => setMiddleName(e.target.value)}
-                          className="input-field"
-                          placeholder="Middle Name (optional)"
-                        />
-
-                        <input
-                          required
-                          type="text"
-                          autoComplete="off"
-                          value={lastName}
-                          onChange={(e) => setLastName(e.target.value)}
-                          className="input-field"
-                          placeholder="Last Name"
-                        />
-
-                        <input
-                          type="text"
-                          autoComplete="off"
-                          value={referralCode}
-                          onChange={(e) =>
-                            setReferralCode(e.target.value.toUpperCase())
-                          }
-                          className="input-field"
-                          placeholder="Referral code (optional)"
-                        />
-                      </>
-                    )}
-
-                    <input
-                      required
-                      type="email"
-                      autoComplete="off"
-                      value={email}
-                      onChange={(e) => setEmail(e.target.value)}
-                      className="input-field"
-                      placeholder="Email address"
-                    />
+                    <SpamNotice />
 
                     <div className="relative">
+                      <KeyRound className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+
                       <input
                         required
-                        type={showPw ? 'text' : 'password'}
-                        autoComplete={
-                          mode === 'signup' ? 'new-password' : 'off'
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={6}
+                        value={otpCode}
+                        onChange={(e) =>
+                          setOtpCode(e.target.value.replace(/\D/g, ''))
                         }
-                        value={password}
-                        onChange={(e) => setPassword(e.target.value)}
-                        className="input-field pr-10"
-                        placeholder="Password"
+                        className="input-field pl-10 text-center text-lg tracking-widest"
+                        placeholder="000000"
+                      />
+                    </div>
+
+                    <button
+                      type="submit"
+                      disabled={busy || otpCode.length !== 6}
+                      className="btn-primary w-full py-3 disabled:opacity-50"
+                    >
+                      {busy ? (
+                        <Loader2 className="mx-auto h-4 w-4 animate-spin" />
+                      ) : (
+                        'Verify Code'
+                      )}
+                    </button>
+
+                    <ResendButton onClick={handleResendPasswordOTP} />
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('forgot-password');
+                        setOtpCode('');
+                        setResendSeconds(0);
+                        clearAuthFlowStorage();
+                        setErrorMessage(null);
+                      }}
+                      className="w-full text-sm text-muted-foreground hover:text-foreground"
+                    >
+                      Change email address
+                    </button>
+                  </form>
+                )}
+
+                {mode === 'reset-password' && (
+                  <form
+                    onSubmit={handleResetPassword}
+                    autoComplete="off"
+                    className="mt-5 space-y-4"
+                  >
+                    <p className="text-sm text-muted-foreground">
+                      Code verified! Please enter your new password.
+                    </p>
+
+                    <div className="relative">
+                      <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+
+                      <input
+                        required
+                        type={showNewPw ? 'text' : 'password'}
+                        autoComplete="new-password"
+                        value={newPassword}
+                        onChange={(e) => setNewPassword(e.target.value)}
+                        className="input-field pl-10 pr-10"
+                        placeholder="New Password"
                       />
 
                       <button
                         type="button"
-                        onClick={() => setShowPw(!showPw)}
-                        aria-label={showPw ? 'Hide password' : 'Show password'}
+                        onClick={() => setShowNewPw(!showNewPw)}
+                        aria-label={
+                          showNewPw ? 'Hide new password' : 'Show new password'
+                        }
                         className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
                       >
-                        {showPw ? (
+                        {showNewPw ? (
                           <EyeOff className="h-4 w-4" />
                         ) : (
                           <Eye className="h-4 w-4" />
@@ -1232,420 +1630,29 @@ function AuthPage() {
                       </button>
                     </div>
 
-                    {mode === 'signin' && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setSupportEmail(email || '');
-                            setShowSupportModal(true);
-                          }}
-                          className="flex items-center gap-1 font-medium text-muted-foreground transition-colors hover:text-primary"
-                        >
-                          <LifeBuoy className="h-3.5 w-3.5" />
-                          Having trouble signing in?
-                        </button>
-
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMode('forgot-password');
-                            clearSensitiveFields();
-                            setErrorMessage(null);
-                          }}
-                          className="font-semibold text-primary hover:underline"
-                        >
-                          Forgot password?
-                        </button>
-                      </div>
-                    )}
-
-                    {mode === 'signup' && (
-                      <>
-                        <div className="flex items-start gap-2.5 py-1">
-                          <input
-                            type="checkbox"
-                            id="terms"
-                            checked={agreedToTerms}
-                            onChange={(e) =>
-                              setAgreedToTerms(e.target.checked)
-                            }
-                            style={{
-                              accentColor: 'hsl(var(--primary))',
-                            }}
-                            className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-border"
-                          />
-
-                          <div className="text-xs leading-relaxed text-muted-foreground">
-                            I agree to the{' '}
-                            <button
-                              type="button"
-                              onClick={() => setLegalSlug('terms')}
-                              className="font-semibold text-primary underline-offset-4 hover:underline"
-                            >
-                              Terms &amp; Conditions
-                            </button>
-                            {' '}and{' '}
-                            <button
-                              type="button"
-                              onClick={() =>
-                                setLegalSlug('privacy-policy')
-                              }
-                              className="font-semibold text-primary underline-offset-4 hover:underline"
-                            >
-                              Privacy Policy
-                            </button>
-                            .
-                          </div>
-                        </div>
-
-                        <div className="pt-1 text-center">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setSupportEmail('');
-                              setShowSupportModal(true);
-                            }}
-                            className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground transition-colors hover:text-primary"
-                          >
-                            <LifeBuoy className="h-3.5 w-3.5" />
-                            Having trouble signing up? Contact support
-                          </button>
-                        </div>
-                      </>
-                    )}
-
-                    {mode === 'signin' && biometricReady && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={handleBiometricSignIn}
-                          disabled={biometricBusy || busy}
-                          className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl border border-primary/40 bg-primary/10 py-3 font-semibold text-primary transition hover:bg-primary/15 disabled:opacity-50"
-                        >
-                          {biometricBusy ? (
-                            <>
-                              <Loader2 className="h-4 w-4 animate-spin" />
-                              Verifying...
-                            </>
-                          ) : (
-                            <>
-                              <Fingerprint className="h-5 w-5" />
-                              Sign in with Biometrics
-                            </>
-                          )}
-                        </button>
-                        <div className="flex items-center gap-2 py-1 text-xs text-muted-foreground">
-                          <div className="flex-1 border-t border-border" />
-                          <span>or use password</span>
-                          <div className="flex-1 border-t border-border" />
-                        </div>
-                      </>
-                    )}
-
                     <button
                       type="submit"
                       disabled={busy}
-                      className="btn-primary mt-2 w-full py-3 disabled:opacity-50"
+                      className="btn-primary w-full py-3 disabled:opacity-50"
                     >
                       {busy ? (
                         <Loader2 className="mx-auto h-4 w-4 animate-spin" />
-                      ) : mode === 'signin' ? (
-                        'Sign In'
                       ) : (
-                        'Create Account'
+                        'Update Password'
                       )}
                     </button>
                   </form>
-                </>
-              )}
-
-              {mode === 'signup-unverified' && (
-                <div className="mt-5 space-y-4 text-center">
-                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-500/10 text-amber-500">
-                    <ShieldAlert className="h-6 w-6" />
-                  </div>
-
-                  <p className="text-sm text-muted-foreground">
-                    You haven&apos;t verified your account yet. Please verify
-                    your email address (<strong>{email}</strong>) to access
-                    your wallet and features.
-                  </p>
-
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={async () => {
-                      if (busy) return;
-
-                      setBusy(true);
-
-                      try {
-                        await handleTriggerSignupOTP(
-                          email.trim().toLowerCase()
-                        );
-                      } catch (err: any) {
-                        setErrorMessage(
-                          getSafeAuthError(
-                            err,
-                            'Failed to send verification code'
-                          )
-                        );
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                    className="btn-primary w-full py-3 disabled:opacity-50"
-                  >
-                    {busy ? (
-                      <Loader2 className="mx-auto h-4 w-4 animate-spin" />
-                    ) : (
-                      'Verify First (Send Code)'
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode('signin');
-                      clearSensitiveFields();
-                      setErrorMessage(null);
-                    }}
-                    className="w-full text-sm text-muted-foreground hover:text-foreground"
-                  >
-                    Back to Sign In
-                  </button>
-                </div>
-              )}
-
-              {mode === 'signup-otp' && (
-                <form
-                  onSubmit={handleVerifySignupOTP}
-                  autoComplete="off"
-                  className="mt-5 space-y-4"
-                >
-                  <p className="text-sm text-muted-foreground">
-                    We sent a 6-digit verification code to{' '}
-                    <strong>{email}</strong>. Enter the code below to activate
-                    your VevuPay account.
-                  </p>
-
-                  <SpamNotice />
-
-                  <div className="relative">
-                    <Mail className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-
-                    <input
-                      required
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      maxLength={6}
-                      value={signupOtp}
-                      onChange={(e) =>
-                        setSignupOtp(e.target.value.replace(/\D/g, ''))
-                      }
-                      className="input-field pl-10 text-center text-lg tracking-widest"
-                      placeholder="000000"
-                    />
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={busy || signupOtp.length !== 6}
-                    className="btn-primary w-full py-3 disabled:opacity-50"
-                  >
-                    {busy ? (
-                      <Loader2 className="mx-auto h-4 w-4 animate-spin" />
-                    ) : (
-                      'Verify Email & Continue'
-                    )}
-                  </button>
-
-                  <ResendButton onClick={handleResendSignupOTP} />
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      clearAuthFlowStorage();
-                      setMode('signup');
-                      clearSensitiveFields();
-                      setErrorMessage(null);
-                      setResendSeconds(0);
-                    }}
-                    className="w-full text-sm text-muted-foreground hover:text-foreground"
-                  >
-                    Back to Sign Up
-                  </button>
-                </form>
-              )}
-
-              {mode === 'forgot-password' && (
-                <form
-                  onSubmit={handleSendOTP}
-                  autoComplete="off"
-                  className="mt-5 space-y-4"
-                >
-                  <p className="text-sm text-muted-foreground">
-                    Enter your email address and we&apos;ll send you a 6-digit
-                    verification code if an account matches.
-                  </p>
-
-                  <div className="relative">
-                    <Mail className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-
-                    <input
-                      required
-                      type="email"
-                      autoComplete="off"
-                      value={forgotEmail}
-                      onChange={(e) => setForgotEmail(e.target.value)}
-                      className="input-field pl-10"
-                      placeholder="you@example.com"
-                    />
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="btn-primary w-full py-3 disabled:opacity-50"
-                  >
-                    {busy ? (
-                      <Loader2 className="mx-auto h-4 w-4 animate-spin" />
-                    ) : (
-                      'Send Verification Code'
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode('signin');
-                      clearSensitiveFields();
-                      setErrorMessage(null);
-                    }}
-                    className="w-full text-sm text-muted-foreground hover:text-foreground"
-                  >
-                    Back to Sign In
-                  </button>
-                </form>
-              )}
-
-              {mode === 'otp-verify' && (
-                <form
-                  onSubmit={handleVerifyOTP}
-                  autoComplete="off"
-                  className="mt-5 space-y-4"
-                >
-                  <p className="text-sm text-muted-foreground">
-                    If an account matches <strong>{forgotEmail}</strong>, a
-                    6-digit code was sent. Enter it below.
-                  </p>
-
-                  <SpamNotice />
-
-                  <div className="relative">
-                    <KeyRound className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-
-                    <input
-                      required
-                      type="text"
-                      inputMode="numeric"
-                      autoComplete="one-time-code"
-                      maxLength={6}
-                      value={otpCode}
-                      onChange={(e) =>
-                        setOtpCode(e.target.value.replace(/\D/g, ''))
-                      }
-                      className="input-field pl-10 text-center text-lg tracking-widest"
-                      placeholder="000000"
-                    />
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={busy || otpCode.length !== 6}
-                    className="btn-primary w-full py-3 disabled:opacity-50"
-                  >
-                    {busy ? (
-                      <Loader2 className="mx-auto h-4 w-4 animate-spin" />
-                    ) : (
-                      'Verify Code'
-                    )}
-                  </button>
-
-                  <ResendButton onClick={handleResendPasswordOTP} />
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setMode('forgot-password');
-                      setOtpCode('');
-                      setResendSeconds(0);
-                      clearAuthFlowStorage();
-                      setErrorMessage(null);
-                    }}
-                    className="w-full text-sm text-muted-foreground hover:text-foreground"
-                  >
-                    Change email address
-                  </button>
-                </form>
-              )}
-
-              {mode === 'reset-password' && (
-                <form
-                  onSubmit={handleResetPassword}
-                  autoComplete="off"
-                  className="mt-5 space-y-4"
-                >
-                  <p className="text-sm text-muted-foreground">
-                    Code verified! Please enter your new password.
-                  </p>
-
-                  <div className="relative">
-                    <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-
-                    <input
-                      required
-                      type={showNewPw ? 'text' : 'password'}
-                      autoComplete="new-password"
-                      value={newPassword}
-                      onChange={(e) => setNewPassword(e.target.value)}
-                      className="input-field pl-10 pr-10"
-                      placeholder="New Password"
-                    />
-
-                    <button
-                      type="button"
-                      onClick={() => setShowNewPw(!showNewPw)}
-                      aria-label={
-                        showNewPw ? 'Hide new password' : 'Show new password'
-                      }
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground"
-                    >
-                      {showNewPw ? (
-                        <EyeOff className="h-4 w-4" />
-                      ) : (
-                        <Eye className="h-4 w-4" />
-                      )}
-                    </button>
-                  </div>
-
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="btn-primary w-full py-3 disabled:opacity-50"
-                  >
-                    {busy ? (
-                      <Loader2 className="mx-auto h-4 w-4 animate-spin" />
-                    ) : (
-                      'Update Password'
-                    )}
-                  </button>
-                </form>
-              )}
+                )}
+              </div>
             </div>
           </div>
+
+          <p className="mt-8 text-center text-[11px] text-muted-foreground">
+            Developed and owned by{" "}
+            <span className="font-semibold text-foreground/70">
+              Vevu Technologies
+            </span>
+          </p>
         </div>
       </div>
 
@@ -1686,8 +1693,8 @@ function AuthPage() {
                 </h4>
 
                 <p className="text-sm text-muted-foreground">
-                  We’ve received your message and sent a confirmation email
-                  to your inbox. We’ll get back to you soon.
+                  We've received your message and sent a confirmation email
+                  to your inbox. We'll get back to you soon.
                 </p>
 
                 <button
