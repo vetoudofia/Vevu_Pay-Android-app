@@ -2228,7 +2228,7 @@ function PurchasePage() {
                 >
                   <input
                     ref={pinInputRef}
-                    type="number"
+                    type="tel"
                     inputMode="numeric"
                     pattern="[0-9]*"
                     maxLength={6}
