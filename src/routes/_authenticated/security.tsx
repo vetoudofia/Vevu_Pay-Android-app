@@ -46,6 +46,7 @@ type PasswordMode = "change" | "reset";
 type PasswordStep = "initial" | "otp";
 type PinOperation = "setup" | "change" | "reset";
 type PinStep = "initial" | "otp";
+type PinFieldKey = "current" | "new" | "confirm";
 type PinOTPPurpose = "pin_change" | "pin_reset";
 type SecurityOTPPurpose =
   | "password_change"
@@ -171,6 +172,87 @@ function requireSuccess(data: any, fallback: string) {
   return data;
 }
 
+function PinDots({ value, label }: { value: string; label: string }) {
+  return (
+    <div className="flex justify-center gap-2" aria-label={label}>
+      {[...Array(6)].map((_, i) => (
+        <div
+          key={i}
+          className={`flex h-11 w-9 items-center justify-center rounded-xl border-2 text-lg font-bold transition-all duration-150 ${
+            value.length === i
+              ? "border-primary bg-primary/5 shadow-[0_0_0_3px_hsl(var(--primary)/0.12)]"
+              : value.length > i
+                ? "border-primary/50 bg-primary/10 text-primary"
+                : "border-border bg-secondary text-foreground"
+          }`}
+        >
+          {value.length > i ? "•" : ""}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function PinKeypad({
+  disabled,
+  value,
+  onChange,
+  label,
+}: {
+  disabled: boolean;
+  value: string;
+  onChange: (next: string) => void;
+  label: string;
+}) {
+  return (
+    <div
+      className="mx-auto mt-2.5 grid max-w-[260px] grid-cols-3 gap-1.5 select-none"
+      role="group"
+      aria-label={label}
+    >
+      {["1", "2", "3", "4", "5", "6", "7", "8", "9"].map((digit) => (
+        <button
+          key={digit}
+          type="button"
+          disabled={disabled || value.length >= 6}
+          onClick={() => onChange(value.length < 6 ? `${value}${digit}` : value)}
+          className="h-10 rounded-xl border border-border bg-secondary/80 text-base font-bold text-foreground transition hover:bg-secondary active:scale-[0.98] disabled:opacity-50"
+        >
+          {digit}
+        </button>
+      ))}
+
+      <button
+        type="button"
+        disabled={disabled || value.length === 0}
+        onClick={() => onChange("")}
+        className="h-10 rounded-xl border border-border bg-secondary/40 text-xs font-semibold text-muted-foreground transition hover:bg-secondary hover:text-foreground active:scale-[0.98] disabled:opacity-40"
+      >
+        Clear
+      </button>
+
+      <button
+        type="button"
+        disabled={disabled || value.length >= 6}
+        onClick={() => onChange(value.length < 6 ? `${value}0` : value)}
+        className="h-10 rounded-xl border border-border bg-secondary/80 text-base font-bold text-foreground transition hover:bg-secondary active:scale-[0.98] disabled:opacity-50"
+      >
+        0
+      </button>
+
+      <button
+        type="button"
+        disabled={disabled || value.length === 0}
+        aria-label={`Delete digit from ${label}`}
+        onClick={() => onChange(value.slice(0, -1))}
+        className="h-10 rounded-xl border border-border bg-secondary/40 text-xs font-semibold text-foreground transition hover:bg-secondary active:scale-[0.98] disabled:opacity-40"
+      >
+        ⌫
+      </button>
+    </div>
+  );
+}
+
 function SecurityPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -202,6 +284,7 @@ function SecurityPage() {
 
   const [pinOperation, setPinOperation] = useState<PinOperation>("setup");
   const [pinStep, setPinStep] = useState<PinStep>("initial");
+  const [activePinField, setActivePinField] = useState<PinFieldKey>("new");
 
   const [currentPin, setCurrentPin] = useState("");
   const [newPin, setNewPin] = useState("");
@@ -303,10 +386,12 @@ function SecurityPage() {
 
         setHasPin(pinStatus.hasPin);
         setPinOperation(pinStatus.hasPin ? "change" : "setup");
+        setActivePinField(pinStatus.hasPin ? "current" : "new");
 
         if (!pinStatus.hasPin && setupPin === "1") {
           setShowChangePin(true);
           setPinStep("initial");
+          setActivePinField("new");
         }
       } catch (error: any) {
         if (cancelled) return;
@@ -810,6 +895,7 @@ function SecurityPage() {
 
         setHasPin(true);
         setPinOperation("change");
+        setActivePinField("current");
         setShowChangePin(false);
         setPinStep("initial");
         setCurrentPin("");
@@ -879,6 +965,7 @@ function SecurityPage() {
 
       setHasPin(true);
       setPinOperation("change");
+      setActivePinField("current");
 
       setShowChangePin(false);
       setPinStep("initial");
@@ -903,6 +990,7 @@ function SecurityPage() {
 
   const handleForgotPin = () => {
     setPinOperation("reset");
+    setActivePinField("new");
 
     setCurrentPin("");
     setNewPin("");
@@ -918,6 +1006,7 @@ function SecurityPage() {
 
     setPinOperation(hasPin ? "change" : "setup");
     setPinStep("initial");
+    setActivePinField(hasPin ? "current" : "new");
 
     setCurrentPin("");
     setNewPin("");
@@ -925,6 +1014,32 @@ function SecurityPage() {
     setPinOtpCode("");
     setPinResendSeconds(0);
   };
+
+  const activePinValue =
+    activePinField === "current"
+      ? currentPin
+      : activePinField === "new"
+        ? newPin
+        : confirmPin;
+
+  const setActivePinValue = (next: string) => {
+    if (activePinField === "current") {
+      setCurrentPin(next);
+      if (next.length === 6) setActivePinField("new");
+    } else if (activePinField === "new") {
+      setNewPin(next);
+      if (next.length === 6) setActivePinField("confirm");
+    } else {
+      setConfirmPin(next);
+    }
+  };
+
+  const activePinLabel =
+    activePinField === "current"
+      ? "Current PIN"
+      : activePinField === "new"
+        ? "New PIN"
+        : "Confirm PIN";
 
   // TRANSACTION BIOMETRICS HANDLERS (OTP REQUIRED)
 
@@ -1531,7 +1646,9 @@ function SecurityPage() {
                 resetPinChange();
               } else {
                 setShowChangePin(true);
-                setPinOperation(hasPin ? "change" : "setup");
+                const nextOp = hasPin ? "change" : "setup";
+                setPinOperation(nextOp);
+                setActivePinField(nextOp === "change" ? "current" : "new");
                 setPinStep("initial");
               }
             }}
@@ -1558,88 +1675,61 @@ function SecurityPage() {
                 className="space-y-4"
               >
                 {pinOperation === "change" && (
-                  <div>
-                    <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
-                      Current PIN
-                    </label>
-
-                    <input
-                      type="tel"
-                      inputMode="numeric"
-                      pattern="[0-9]*"
-                      maxLength={6}
-                      value={currentPin}
-                      onChange={(e) =>
-                        setCurrentPin(
-                          e.target.value.replace(/\D/g, "").slice(0, 6),
-                        )
-                      }
-                      onKeyDown={(e) => {
-                        const allowed = ["Backspace", "Delete", "Tab", "Enter", "ArrowLeft", "ArrowRight", "Home", "End"];
-                        if (allowed.includes(e.key)) return;
-                        if (!/^\d$/.test(e.key)) e.preventDefault();
-                      }}
-                      style={{ WebkitTextSecurity: "disc" } as React.CSSProperties}
-                      className="input-field text-center font-mono text-2xl tracking-[0.5em]"
-                      placeholder="••••••"
-                      required
-                    />
-                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActivePinField("current")}
+                    className={`w-full rounded-xl border p-3 text-left transition ${
+                      activePinField === "current"
+                        ? "border-primary bg-primary/5"
+                        : "border-border bg-secondary/40 hover:border-primary/40"
+                    }`}
+                  >
+                    <span className="mb-2 block text-center text-xs font-medium text-muted-foreground">
+                      Current PIN ({currentPin.length}/6)
+                    </span>
+                    <PinDots value={currentPin} label="Current PIN digits" />
+                  </button>
                 )}
 
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
-                    New PIN
-                  </label>
+                <button
+                  type="button"
+                  onClick={() => setActivePinField("new")}
+                  className={`w-full rounded-xl border p-3 text-left transition ${
+                    activePinField === "new"
+                      ? "border-primary bg-primary/5"
+                      : "border-border bg-secondary/40 hover:border-primary/40"
+                  }`}
+                >
+                  <span className="mb-2 block text-center text-xs font-medium text-muted-foreground">
+                    New PIN ({newPin.length}/6)
+                  </span>
+                  <PinDots value={newPin} label="New PIN digits" />
+                </button>
 
-                  <input
-                    type="tel"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    maxLength={6}
-                    value={newPin}
-                    onChange={(e) =>
-                      setNewPin(
-                        e.target.value.replace(/\D/g, "").slice(0, 6),
-                      )
-                    }
-                    onKeyDown={(e) => {
-                      const allowed = ["Backspace", "Delete", "Tab", "Enter", "ArrowLeft", "ArrowRight", "Home", "End"];
-                      if (allowed.includes(e.key)) return;
-                      if (!/^\d$/.test(e.key)) e.preventDefault();
-                    }}
-                    style={{ WebkitTextSecurity: "disc" } as React.CSSProperties}
-                    className="input-field text-center font-mono text-2xl tracking-[0.5em]"
-                    placeholder="••••••"
-                    required
-                  />
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setActivePinField("confirm")}
+                  className={`w-full rounded-xl border p-3 text-left transition ${
+                    activePinField === "confirm"
+                      ? "border-primary bg-primary/5"
+                      : "border-border bg-secondary/40 hover:border-primary/40"
+                  }`}
+                >
+                  <span className="mb-2 block text-center text-xs font-medium text-muted-foreground">
+                    Confirm PIN ({confirmPin.length}/6)
+                  </span>
+                  <PinDots value={confirmPin} label="Confirm PIN digits" />
+                </button>
 
-                <div>
-                  <label className="mb-1.5 block text-xs font-medium text-muted-foreground">
-                    Confirm PIN
-                  </label>
-
-                  <input
-                    type="tel"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
-                    maxLength={6}
-                    value={confirmPin}
-                    onChange={(e) =>
-                      setConfirmPin(
-                        e.target.value.replace(/\D/g, "").slice(0, 6),
-                      )
-                    }
-                    onKeyDown={(e) => {
-                      const allowed = ["Backspace", "Delete", "Tab", "Enter", "ArrowLeft", "ArrowRight", "Home", "End"];
-                      if (allowed.includes(e.key)) return;
-                      if (!/^\d$/.test(e.key)) e.preventDefault();
-                    }}
-                    style={{ WebkitTextSecurity: "disc" } as React.CSSProperties}
-                    className="input-field text-center font-mono text-2xl tracking-[0.5em]"
-                    placeholder="••••••"
-                    required
+                <div className="rounded-xl border border-border bg-card p-3">
+                  <p className="text-center text-xs font-semibold text-muted-foreground">
+                    Entering: <span className="text-foreground">{activePinLabel}</span>
+                  </p>
+                  <PinKeypad
+                    disabled={loadingPin}
+                    value={activePinValue}
+                    onChange={setActivePinValue}
+                    label={`${activePinLabel} numeric keypad`}
                   />
                 </div>
 
