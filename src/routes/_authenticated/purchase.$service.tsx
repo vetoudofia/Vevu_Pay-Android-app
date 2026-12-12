@@ -19,7 +19,6 @@ import {
   KeyRound,
   History,
   Fingerprint,
-  Delete,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { callEdgeFunction, supabase } from "@/lib/supabase";
@@ -1077,12 +1076,17 @@ function PurchasePage() {
       setBiometricChoiceOpen(false);
     } catch (err: any) {
       console.warn("[BIOMETRIC] Purchase failed, falling back to PIN:", err?.message);
+      // Reset the reference so the PIN attempt uses a fresh one
+      attemptReferenceRef.current = null;
       // Hide choice modal, open PIN modal so user can complete with PIN
       setBiometricChoiceOpen(false);
       setBiometricChoiceAction(null);
       setTransactionPin("");
       setPinError(null);
       setPinModalOpen(true);
+      
+      // Show a toast so the user knows why it fell back
+      toast.error(`Biometric failed: ${err?.message || "Please enter your PIN."}`);
     } finally {
       setBiometricBusy(false);
     }
@@ -1199,6 +1203,7 @@ function PurchasePage() {
         const rawBackendError = resData?.error || resData?.message || "Transaction failed";
         const cleanMsg = getCleanErrorMessage(rawBackendError);
         if (cleanMsg.toLowerCase().includes("set up your pin") || cleanMsg.toLowerCase().includes("no pin")) {
+          attemptReferenceRef.current = null;
           closeAllAuthModals();
           setHasPin(false);
           setPinSetupPromptOpen(true);
@@ -1209,6 +1214,8 @@ function PurchasePage() {
           setPinError(cleanMsg);
           return;
         }
+        // Reset reference for generic API errors so the next attempt gets a fresh one
+        attemptReferenceRef.current = null;
         closeAllAuthModals();
         setApiError(cleanMsg);
       }
@@ -1236,6 +1243,7 @@ function PurchasePage() {
     } catch (err: any) {
       const cleanMsg = getCleanErrorMessage(err);
       if (cleanMsg.toLowerCase().includes("set up your pin") || cleanMsg.toLowerCase().includes("no pin")) {
+        attemptReferenceRef.current = null;
         closeAllAuthModals();
         setHasPin(false);
         setPinSetupPromptOpen(true);
@@ -1243,6 +1251,7 @@ function PurchasePage() {
         setTransactionPin("");
         setPinError(cleanMsg);
       } else {
+        attemptReferenceRef.current = null;
         closeAllAuthModals();
         setApiError(cleanMsg);
       }
@@ -2215,7 +2224,7 @@ function PurchasePage() {
                 >
                   <input
                     ref={pinInputRef}
-                    type="tel"
+                    type="number"
                     inputMode="numeric"
                     pattern="[0-9]*"
                     maxLength={6}
