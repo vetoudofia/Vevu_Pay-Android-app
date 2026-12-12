@@ -962,6 +962,14 @@ function SecurityPage() {
         setBioAttestationVerified(true);
       }
 
+      // FIX: Always register device before challenge to prevent 404 errors
+      await callEdgeFunction("device-management", {
+        action: "register_device",
+        device_id: getDeviceId(),
+        device_name: getDeviceName(),
+        platform: "android",
+      });
+
       const otpRes = await callEdgeFunction("send-otp", {
         purpose: "biometric_settings_change",
       });
@@ -1020,6 +1028,14 @@ function SecurityPage() {
         bioPendingAction === "enable"
           ? "biometric_transactions_enable"
           : "biometric_transactions_disable";
+
+      // FIX: Always register device before challenge to prevent 404 errors
+      await callEdgeFunction("device-management", {
+        action: "register_device",
+        device_id: getDeviceId(),
+        device_name: getDeviceName(),
+        platform: "android",
+      });
 
       const chRes = await callEdgeFunction("device-management", {
         action: "issue_biometric_setting_challenge",
@@ -1891,7 +1907,6 @@ function SecurityPage() {
                   We sent a 6-digit code to your email. Enter it below.
                 </p>
                 
-                {/* FIXED OTP INPUT */}
                 <input
                   type="text"
                   inputMode="numeric"
