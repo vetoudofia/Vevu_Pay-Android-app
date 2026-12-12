@@ -7,7 +7,6 @@ import {
   Tv,
   Zap,
   Dice6,
-  Send,
   Plus,
   Eye,
   EyeOff,
@@ -39,11 +38,36 @@ export const Route = createFileRoute("/_authenticated/dashboard")({
 });
 
 const coreServices = [
-  { name: "Airtime", serviceSlug: "airtime", icon: CreditCard, tint: "from-blue-600/30 via-cyan-500/20 to-blue-900/40 border-blue-500/30 text-cyan-400" },
-  { name: "Data", serviceSlug: "data", icon: Wifi, tint: "from-cyan-600/30 via-emerald-500/20 to-teal-900/40 border-cyan-500/30 text-teal-400" },
-  { name: "Cable TV", serviceSlug: "tv", icon: Tv, tint: "from-purple-600/30 via-blue-500/20 to-indigo-900/40 border-purple-500/30 text-purple-400" },
-  { name: "Electricity", serviceSlug: "electricity", icon: Zap, tint: "from-amber-600/30 via-orange-500/20 to-amber-950/40 border-amber-500/30 text-amber-400" },
-  { name: "Betting", serviceSlug: "bet", icon: Dice6, tint: "from-fuchsia-600/30 via-pink-500/20 to-purple-950/40 border-fuchsia-500/30 text-pink-400" },
+  {
+    name: "Airtime",
+    serviceSlug: "airtime",
+    icon: CreditCard,
+    tint: "from-blue-600/30 via-cyan-500/20 to-blue-900/40 border-blue-500/30 text-cyan-400",
+  },
+  {
+    name: "Data",
+    serviceSlug: "data",
+    icon: Wifi,
+    tint: "from-cyan-600/30 via-emerald-500/20 to-teal-900/40 border-cyan-500/30 text-teal-400",
+  },
+  {
+    name: "Cable TV",
+    serviceSlug: "tv",
+    icon: Tv,
+    tint: "from-purple-600/30 via-blue-500/20 to-indigo-900/40 border-purple-500/30 text-purple-400",
+  },
+  {
+    name: "Electricity",
+    serviceSlug: "electricity",
+    icon: Zap,
+    tint: "from-amber-600/30 via-orange-500/20 to-amber-950/40 border-amber-500/30 text-amber-400",
+  },
+  {
+    name: "Betting",
+    serviceSlug: "bet",
+    icon: Dice6,
+    tint: "from-fuchsia-600/30 via-pink-500/20 to-purple-950/40 border-fuchsia-500/30 text-pink-400",
+  },
 ] as const;
 
 const SOUND_STORAGE_KEY = "vevupay_deposit_chime_enabled";
@@ -121,25 +145,19 @@ function playDepositChime() {
       { freq: 1046.5, start: now, duration: 0.14 },
       { freq: 1567.98, start: now + 0.11, duration: 0.24 },
     ];
-
     notes.forEach(({ freq, start, duration }) => {
       const oscillator = ctx.createOscillator();
       const gainNode = ctx.createGain();
-
       oscillator.type = "sine";
       oscillator.frequency.setValueAtTime(freq, start);
-
       gainNode.gain.setValueAtTime(0.0001, start);
       gainNode.gain.exponentialRampToValueAtTime(0.12, start + 0.02);
       gainNode.gain.exponentialRampToValueAtTime(0.0001, start + duration);
-
       oscillator.connect(gainNode);
       gainNode.connect(ctx.destination);
-
       oscillator.start(start);
       oscillator.stop(start + duration + 0.02);
     });
-
     window.setTimeout(() => {
       void ctx.close();
     }, 600);
@@ -193,7 +211,7 @@ function Dashboard() {
   const [copied, setCopied] = useState(false);
   const [copiedAccount, setCopiedAccount] = useState(false);
   const [isSharingAccount, setIsSharingAccount] = useState(false);
-  const [chimeEnabled, setChimeEnabled] = useState<boolean>(() =>
+  const [chimeEnabled, setChimeEnabled] = useState(() =>
     readStoredSoundPreference(),
   );
   const [recentCredit, setRecentCredit] = useState<{
@@ -304,7 +322,6 @@ function Dashboard() {
       lines.push(`Account Name: ${virtualAccountName}`);
     }
     const summary = lines.join("\n");
-
     setIsSharingAccount(true);
     try {
       if (
@@ -312,10 +329,7 @@ function Dashboard() {
         typeof navigator.share === "function"
       ) {
         try {
-          await navigator.share({
-            title: "VevuPay Account Details",
-            text: summary,
-          });
+          await navigator.share({ title: "VevuPay Account Details", text: summary });
           return;
         } catch (err) {
           if (err instanceof Error && err.name === "AbortError") {
@@ -323,7 +337,6 @@ function Dashboard() {
           }
         }
       }
-
       if (navigator.clipboard?.writeText) {
         await navigator.clipboard.writeText(summary);
         toast.success("Account details copied to share!");
@@ -400,18 +413,12 @@ function Dashboard() {
       .channel(`dashboard-wallet-${user.id}`)
       .on(
         "postgres_changes",
-        {
-          event: "*",
-          schema: "public",
-          table: "wallets",
-          filter: `user_id=eq.${user.id}`,
-        },
+        { event: "*", schema: "public", table: "wallets", filter: `user_id=eq.${user.id}` },
         () => {
           void invalidateAfterPurchase(queryClient, user.id);
         },
       )
       .subscribe();
-
     return () => {
       void supabase.removeChannel(channel);
     };
@@ -420,7 +427,6 @@ function Dashboard() {
   const balance = Number(wallet?.balance ?? 0);
   const cashbackBalance = Number(wallet?.cashback_balance ?? 0);
   const isZeroBalance = !isWalletLoading && wallet !== undefined && balance <= 0;
-  const isTransferDisabled = isWalletLoading || balance <= 0;
 
   // Trigger toast, chime, balance highlight, and "Just Credited" badge when balance increases
   useEffect(() => {
@@ -431,14 +437,11 @@ function Dashboard() {
       previousBalanceRef.current = balance;
       return;
     }
-
     const previousBalance = previousBalanceRef.current ?? balance;
     const delta = Number((balance - previousBalance).toFixed(2));
-
     if (delta > 0) {
       const formattedCredit = NGN_FORMATTER.format(delta);
       const formattedNewBalance = NGN_FORMATTER.format(balance);
-
       clearCreditFeedbackTimers();
       creditCounterRef.current += 1;
       setBadgeEntered(false);
@@ -447,7 +450,6 @@ function Dashboard() {
         id: creditCounterRef.current,
         label: `+${formattedCredit} Just Credited`,
       });
-
       if (typeof window !== "undefined") {
         badgeEnterRafRef.current = window.requestAnimationFrame(() => {
           setBadgeEntered(true);
@@ -455,30 +457,31 @@ function Dashboard() {
       } else {
         setBadgeEntered(true);
       }
-
       balanceHighlightTimeoutRef.current = window.setTimeout(() => {
         setBalanceHighlighted(false);
       }, BALANCE_HIGHLIGHT_DURATION_MS);
-
       creditedBadgeTimeoutRef.current = window.setTimeout(() => {
         setRecentCredit(null);
         setBadgeEntered(false);
       }, CREDITED_BADGE_DURATION_MS);
-
       toast.success(`Wallet funded with ${formattedCredit}`, {
         description: `New balance: ${formattedNewBalance}`,
       });
-
       if (chimeEnabled) {
         playDepositChime();
       }
     }
-
     previousBalanceRef.current = balance;
   }, [balance, wallet, isWalletLoading, user?.id, chimeEnabled, clearCreditFeedbackTimers]);
 
-  const formattedBalance = balance.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const formattedCashback = cashbackBalance.toLocaleString("en-NG", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const formattedBalance = balance.toLocaleString("en-NG", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
+  const formattedCashback = cashbackBalance.toLocaleString("en-NG", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
 
   let displayBalance;
   if (isFakeBalance) displayBalance = `₦${fakeBalanceAmount.toLocaleString()}`;
@@ -486,17 +489,17 @@ function Dashboard() {
   else displayBalance = "₦••••••••";
 
   return (
-    <div className="space-y-6 pb-12">
+    <div className="space-y-6 pb-20">
       {/* WALLET BALANCE CARD (Neon glow rim, dark glass layout, floating card icon) */}
-      <section className="relative overflow-hidden rounded-3xl bg-gradient-to-b from-slate-900/90 via-slate-950/95 to-slate-950 p-6 text-slate-100 border border-cyan-500/30 shadow-[0_0_40px_rgba(25,197,194,0.12)]">
-        <div className="absolute -right-8 -top-8 h-48 w-48 rounded-full bg-gradient-to-br from-teal-500/20 to-cyan-500/0 blur-3xl pointer-events-none" />
-        <div className="absolute right-4 top-6 opacity-20 pointer-events-none">
-          <Wallet className="h-28 w-28 text-cyan-400" />
-        </div>
+      <section className="relative overflow-hidden rounded-3xl border border-slate-800/80 bg-gradient-to-br from-slate-900 via-slate-950 to-slate-900 p-5 shadow-2xl">
+        <div className="pointer-events-none absolute -right-10 -top-10 h-40 w-40 rounded-full bg-cyan-500/10 blur-2xl" />
+        <div className="pointer-events-none absolute -bottom-12 -left-10 h-40 w-40 rounded-full bg-blue-600/10 blur-2xl" />
 
-        <div className="flex items-center justify-between relative z-10">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">Wallet balance</p>
-
+        <div className="relative z-10 flex items-center justify-between">
+          <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+            <Wallet className="h-3.5 w-3.5 text-cyan-400" />
+            Wallet balance
+          </p>
           <div className="flex items-center gap-2">
             <button
               type="button"
@@ -504,16 +507,19 @@ function Dashboard() {
               aria-pressed={chimeEnabled}
               aria-label={chimeEnabled ? "Mute deposit chime" : "Unmute deposit chime"}
               title={chimeEnabled ? "Deposit chime on (click to mute)" : "Deposit chime muted (click to unmute)"}
-              className="rounded-full bg-slate-800/80 border border-slate-700/50 p-2 backdrop-blur transition hover:bg-slate-800 text-slate-300"
+              className="rounded-full border border-slate-700/50 bg-slate-800/80 p-2 text-slate-300 backdrop-blur transition hover:bg-slate-800"
             >
-              {chimeEnabled ? <Volume2 className="h-4 w-4 text-cyan-300" /> : <VolumeX className="h-4 w-4 text-slate-400" />}
+              {chimeEnabled ? (
+                <Volume2 className="h-4 w-4 text-cyan-300" />
+              ) : (
+                <VolumeX className="h-4 w-4 text-slate-400" />
+              )}
             </button>
-
             <button
               type="button"
               onClick={toggleBalance}
               aria-label={showBalance ? "Hide wallet balance" : "Show wallet balance"}
-              className="rounded-full bg-slate-800/80 border border-slate-700/50 p-2 backdrop-blur transition hover:bg-slate-800 text-slate-300"
+              className="rounded-full border border-slate-700/50 bg-slate-800/80 p-2 text-slate-300 backdrop-blur transition hover:bg-slate-800"
             >
               {showBalance ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
             </button>
@@ -523,16 +529,15 @@ function Dashboard() {
         <div className="relative z-10 mt-1">
           <div className="flex flex-wrap items-center gap-2.5">
             <p
-              className={`text-3xl sm:text-4xl font-extrabold tracking-tight transition-all duration-300 cursor-pointer hover:opacity-80 ${
+              className={`cursor-pointer text-3xl font-extrabold tracking-tight transition-all duration-300 hover:opacity-80 sm:text-4xl ${
                 balanceHighlighted && showBalance && !isFakeBalance
                   ? "text-emerald-400"
                   : "text-white"
-              } ${!showBalance && !isFakeBalance ? "blur-sm opacity-60" : ""}`}
+              } ${!showBalance && !isFakeBalance ? "opacity-60 blur-sm" : ""}`}
               onClick={handleBalanceTap}
             >
               {displayBalance}
             </p>
-
             {recentCredit && (
               <span
                 key={recentCredit.id}
@@ -546,50 +551,64 @@ function Dashboard() {
               >
                 <span
                   aria-hidden="true"
-                  className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-ping motion-reduce:animate-none"
+                  className="h-1.5 w-1.5 animate-ping rounded-full bg-emerald-400 motion-reduce:animate-none"
                 />
                 <span>{recentCredit.label}</span>
               </span>
             )}
           </div>
-          {isFakeBalance && <p className="text-xs text-yellow-400 mt-1">🔒 Privacy mode active (tap to reveal real)</p>}
+          {isFakeBalance && (
+            <p className="mt-1 text-xs text-yellow-400">
+              🔒 Privacy mode active (tap to reveal real)
+            </p>
+          )}
         </div>
 
         {cashbackBalance > 0 && showBalance && (
-          <div className="mt-2 flex items-center gap-1.5 text-xs font-medium text-yellow-400 relative z-10">
+          <div className="relative z-10 mt-2 flex items-center gap-1.5 text-xs font-medium text-yellow-400">
             <Gift className="h-3.5 w-3.5" />
             <span>₦{formattedCashback} cashback earned</span>
           </div>
         )}
 
-        <div className="mt-4 flex flex-wrap items-center gap-2.5 relative z-10">
-          <div className="flex items-center gap-2 rounded-2xl bg-slate-900/90 border border-slate-800 px-3.5 py-1.5 text-xs backdrop-blur shadow-inner">
-            <span className="text-slate-400 text-[11px]">Vevu ID</span>
+        <div className="relative z-10 mt-4 flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-2 rounded-2xl border border-slate-800 bg-slate-900/90 px-3.5 py-1.5 text-xs shadow-inner backdrop-blur">
+            <span className="text-[11px] text-slate-400">Vevu ID</span>
             <span className="font-mono font-bold text-cyan-300">{vevuId}</span>
             <button
               type="button"
               onClick={copyVevuId}
               aria-label="Copy Vevu ID"
-              className="ml-1 rounded-lg bg-slate-800 p-1 hover:bg-slate-700 transition text-slate-300"
+              className="ml-1 rounded-lg bg-slate-800 p-1 text-slate-300 transition hover:bg-slate-700"
             >
-              {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+              {copied ? (
+                <Check className="h-3 w-3 text-emerald-400" />
+              ) : (
+                <Copy className="h-3 w-3" />
+              )}
             </button>
           </div>
 
           {virtualAccountNumber && (
-            <div className="flex items-center gap-2 rounded-2xl bg-slate-900/90 border border-slate-800 px-3.5 py-1.5 text-xs backdrop-blur shadow-inner">
-              <Building2 className="h-3.5 w-3.5 text-teal-400 shrink-0" />
-              <span className="text-slate-400 text-[11px]">{virtualAccountBank}</span>
-              <span className="font-mono font-bold text-slate-100">{virtualAccountNumber}</span>
+            <div className="flex items-center gap-2 rounded-2xl border border-slate-800 bg-slate-900/90 px-3.5 py-1.5 text-xs shadow-inner backdrop-blur">
+              <Building2 className="h-3.5 w-3.5 shrink-0 text-teal-400" />
+              <span className="text-[11px] text-slate-400">{virtualAccountBank}</span>
+              <span className="font-mono font-bold text-slate-100">
+                {virtualAccountNumber}
+              </span>
               <div className="ml-0.5 flex items-center gap-1">
                 <button
                   type="button"
                   onClick={() => void copyVirtualAccount()}
                   aria-label="Copy virtual account number"
                   title="Copy account number"
-                  className="rounded-lg bg-slate-800 p-1 hover:bg-slate-700 transition text-slate-300"
+                  className="rounded-lg bg-slate-800 p-1 text-slate-300 transition hover:bg-slate-700"
                 >
-                  {copiedAccount ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                  {copiedAccount ? (
+                    <Check className="h-3 w-3 text-emerald-400" />
+                  ) : (
+                    <Copy className="h-3 w-3" />
+                  )}
                 </button>
                 <button
                   type="button"
@@ -597,7 +616,7 @@ function Dashboard() {
                   disabled={isSharingAccount}
                   aria-label="Share virtual account details"
                   title="Share account details"
-                  className="rounded-lg bg-slate-800 p-1 hover:bg-slate-700 transition text-slate-300 disabled:opacity-50"
+                  className="rounded-lg bg-slate-800 p-1 text-slate-300 transition hover:bg-slate-700 disabled:opacity-50"
                 >
                   <Share2 className="h-3 w-3" />
                 </button>
@@ -607,47 +626,31 @@ function Dashboard() {
         </div>
 
         {/* Action Buttons inside Card */}
-        <div className="mt-5 space-y-2.5 relative z-10">
+        <div className="relative z-10 mt-5 space-y-2.5">
           <div className="grid grid-cols-2 gap-3">
-            <Link to="/fund-wallet" className="flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-blue-600 to-cyan-600 py-3 text-sm font-bold text-white shadow-lg shadow-cyan-500/20 hover:brightness-115 transition">
+            <Link
+              to="/fund-wallet"
+              className="flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-blue-600 to-cyan-600 py-3 text-sm font-bold text-white shadow-lg shadow-cyan-500/20 transition hover:brightness-115"
+            >
               <Plus className="h-4 w-4" /> Fund wallet
             </Link>
             <Link
-              to="/transfer"
-              aria-disabled={isTransferDisabled}
-              tabIndex={isTransferDisabled ? -1 : 0}
-              title={
-                isWalletLoading
-                  ? "Checking wallet balance..."
-                  : balance <= 0
-                    ? "Fund your wallet to send a transfer"
-                    : "Transfer funds"
-              }
-              onClick={(e) => {
-                if (isTransferDisabled) {
-                  e.preventDefault();
-                }
-              }}
-              className={`flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 py-3 text-sm font-bold text-white transition ${
-                isTransferDisabled
-                  ? "cursor-not-allowed opacity-45 pointer-events-none shadow-none"
-                  : "shadow-lg shadow-emerald-500/20 hover:brightness-115"
-              }`}
+              to="/savings"
+              className="flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 py-3 text-sm font-bold text-white shadow-lg shadow-emerald-500/20 transition hover:brightness-115"
             >
-              <Send className="h-4 w-4" /> Transfer
+              <PiggyBank className="h-4 w-4" /> Savings
             </Link>
           </div>
-
           {isZeroBalance && (
             <p className="text-xs text-slate-400">
               Your wallet balance is ₦0.00.{" "}
               <Link
                 to="/fund-wallet"
-                className="font-semibold text-cyan-400 underline underline-offset-4 hover:text-cyan-300 transition"
+                className="font-semibold text-cyan-400 underline underline-offset-4 transition hover:text-cyan-300"
               >
                 Fund your wallet
               </Link>{" "}
-              to start sending money or paying bills.
+              to start saving or paying bills.
             </p>
           )}
         </div>
@@ -658,29 +661,39 @@ function Dashboard() {
       {/* QUICK ACTIONS GRID */}
       <section>
         <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
-            <span className="inline-block w-1.5 h-1.5 rounded-full bg-cyan-400 animate-pulse"></span>
+          <h2 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-400">
+            <span className="inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-cyan-400" />
             Quick actions
           </h2>
-          <Link to="/all-services" className="text-xs font-semibold text-cyan-400 hover:underline flex items-center gap-0.5">
+          <Link
+            to="/all-services"
+            className="flex items-center gap-0.5 text-xs font-semibold text-cyan-400 hover:underline"
+          >
             See all <ChevronRight className="h-3 w-3" />
           </Link>
         </div>
         <div className="grid grid-cols-3 gap-3">
           {coreServices.map((s) => (
-            <Link key={s.name} to="/purchase/$service" params={{ service: s.serviceSlug }}
-              className={`group relative overflow-hidden rounded-3xl bg-gradient-to-br ${s.tint} border p-4 text-center transition-all duration-300 hover:-translate-y-1 hover:shadow-lg flex flex-col items-center justify-center gap-2.5 min-h-[96px]`}>
-              <div className="p-2.5 rounded-2xl bg-slate-900/60 border border-white/10 shadow-inner group-hover:scale-110 transition-transform duration-300">
+            <Link
+              key={s.name}
+              to="/purchase/$service"
+              params={{ service: s.serviceSlug }}
+              className={`group relative flex min-h-[96px] flex-col items-center justify-center gap-2.5 overflow-hidden rounded-3xl border bg-gradient-to-br ${s.tint} p-4 text-center transition-all duration-300 hover:-translate-y-1 hover:shadow-lg`}
+            >
+              <div className="rounded-2xl border border-white/10 bg-slate-900/60 p-2.5 shadow-inner transition-transform duration-300 group-hover:scale-110">
                 <s.icon className="h-5 w-5" />
               </div>
-              <span className="text-xs font-semibold text-slate-200 tracking-wide">{s.name}</span>
+              <span className="text-xs font-semibold tracking-wide text-slate-200">{s.name}</span>
             </Link>
           ))}
-          <Link to="/all-services" className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-slate-800/40 via-slate-900/40 to-slate-950/60 border border-slate-800 p-4 text-center transition-all duration-300 hover:-translate-y-1 hover:border-slate-700 flex flex-col items-center justify-center gap-2.5 min-h-[96px]">
-            <div className="p-2.5 rounded-2xl bg-slate-900/80 border border-white/5 shadow-inner group-hover:scale-110 transition-transform duration-300 text-slate-400">
+          <Link
+            to="/all-services"
+            className="group relative flex min-h-[96px] flex-col items-center justify-center gap-2.5 overflow-hidden rounded-3xl border border-slate-800 bg-gradient-to-br from-slate-800/40 via-slate-900/40 to-slate-950/60 p-4 text-center transition-all duration-300 hover:-translate-y-1 hover:border-slate-700"
+          >
+            <div className="rounded-2xl border border-white/5 bg-slate-900/80 p-2.5 text-slate-400 shadow-inner transition-transform duration-300 group-hover:scale-110">
               <Grid3x3 className="h-5 w-5" />
             </div>
-            <span className="text-xs font-semibold text-slate-300 tracking-wide">More</span>
+            <span className="text-xs font-semibold tracking-wide text-slate-300">More</span>
           </Link>
         </div>
       </section>
@@ -688,37 +701,20 @@ function Dashboard() {
       {/* PROMO BANNER: REFER & EARN */}
       <Link
         to="/referrals"
-        className="group relative overflow-hidden rounded-3xl bg-gradient-to-r from-purple-950/40 via-slate-900 to-slate-950 p-4 border border-purple-500/30 flex items-center justify-between transition hover:border-purple-500/60 shadow-md"
+        className="group relative flex items-center justify-between overflow-hidden rounded-3xl border border-purple-500/30 bg-gradient-to-r from-purple-950/40 via-slate-900 to-slate-950 p-4 shadow-md transition hover:border-purple-500/60"
       >
         <div className="flex items-center gap-3.5">
-          <div className="p-3 rounded-2xl bg-purple-500/20 border border-purple-500/20">
+          <div className="rounded-2xl border border-purple-500/20 bg-purple-500/20 p-3">
             <Gift className="h-5 w-5 text-purple-400" />
           </div>
           <div>
             <p className="text-sm font-bold text-white">Refer & Earn ₦50</p>
-            <p className="text-xs text-slate-400 mt-0.5">Invite friends and get rewarded when they buy.</p>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Invite friends and get rewarded when they buy.
+            </p>
           </div>
         </div>
-        <div className="p-2 rounded-full bg-purple-500/10 text-purple-400 group-hover:bg-purple-500/20 transition">
-          <ChevronRight className="h-4 w-4 transition group-hover:translate-x-0.5" />
-        </div>
-      </Link>
-
-      {/* PROMO BANNER: SAVINGS */}
-      <Link
-        to="/savings"
-        className="group relative overflow-hidden rounded-3xl bg-gradient-to-r from-emerald-950/40 via-slate-900 to-slate-950 p-4 border border-emerald-500/30 flex items-center justify-between transition hover:border-emerald-500/60 shadow-md"
-      >
-        <div className="flex items-center gap-3.5">
-          <div className="p-3 rounded-2xl bg-emerald-500/20 border border-emerald-500/20">
-            <PiggyBank className="h-5 w-5 text-emerald-400" />
-          </div>
-          <div>
-            <p className="text-sm font-bold text-white">Save for something</p>
-            <p className="text-xs text-slate-400 mt-0.5">Set a goal, save daily or weekly.</p>
-          </div>
-        </div>
-        <div className="p-2 rounded-full bg-emerald-500/10 text-emerald-400 group-hover:bg-emerald-500/20 transition">
+        <div className="rounded-full bg-purple-500/10 p-2 text-purple-400 transition group-hover:bg-purple-500/20">
           <ChevronRight className="h-4 w-4 transition group-hover:translate-x-0.5" />
         </div>
       </Link>
