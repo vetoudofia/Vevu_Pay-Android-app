@@ -21,6 +21,7 @@ import {
   getDeviceId,
   enrollTransactionBiometricKey,
   signTransactionMessage,
+  hasTransactionBiometricKey,
 } from "@/lib/device-biometrics";
 import {
   hasStoredBiometricCredential,
@@ -331,7 +332,7 @@ function SecurityPage() {
     };
   }, [user?.id, setupPin]);
 
-  // FETCH TRANSACTION BIOMETRIC SETTINGS
+  // FETCH TRANSACTION BIOMETRIC SETTINGS (WITH AUTO-HEAL)
 
   useEffect(() => {
     if (!user) {
@@ -353,9 +354,29 @@ function SecurityPage() {
         if (cancelled) return;
 
         const s = res?.settings;
-        setBioEnabled(s?.transaction_biometrics_enabled === true);
+        const serverEnabled = s?.transaction_biometrics_enabled === true;
+        const keyExists = await hasTransactionBiometricKey();
+
         setBioDeviceHasKey(s?.device_has_key === true);
         setBioAttestationVerified(s?.device_attestation_verified === true);
+
+        if (serverEnabled && !keyExists) {
+          // Auto-heal: Server thinks it's enabled, but Android KeyStore wiped the key.
+          try {
+            await callEdgeFunction("device-management", {
+              action: "revoke_device",
+              device_id: deviceId,
+            });
+            setBioEnabled(false);
+            setBioDeviceHasKey(false);
+            toast.info("Device biometric key was reset by your phone's security settings. Please enable again.");
+          } catch (err) {
+            console.warn("Failed to auto-revoke stale biometrics:", err);
+            setBioEnabled(false);
+          }
+        } else {
+          setBioEnabled(serverEnabled);
+        }
       } catch (err) {
         console.warn("[BIOMETRIC] Could not fetch settings:", err);
       } finally {
@@ -932,7 +953,10 @@ function SecurityPage() {
     setBioBusy(true);
 
     try {
-      if (bioPendingAction === "enable" && !bioDeviceHasKey) {
+      const keyExists = await hasTransactionBiometricKey();
+
+      // Force enrollment if enabling AND (server has no key OR local key missing)
+      if (bioPendingAction === "enable" && (!bioDeviceHasKey || !keyExists)) {
         await enrollTransactionBiometricKey(bioPassword);
         setBioDeviceHasKey(true);
         setBioAttestationVerified(true);
@@ -1010,7 +1034,24 @@ function SecurityPage() {
 
       setBioModal("signing");
 
-      const signature = await signTransactionMessage(chRes.signed_message);
+      let signature = "";
+      try {
+        signature = await signTransactionMessage(chRes.signed_message);
+      } catch (signErr: any) {
+        if (bioPendingAction === "disable" && signErr.message.includes("No biometric key")) {
+          // Auto-heal: If the key is missing during disable, wipe the server state anyway.
+          await callEdgeFunction("device-management", {
+            action: "revoke_device",
+            device_id: getDeviceId(),
+          });
+          setBioEnabled(false);
+          setBioDeviceHasKey(false);
+          setBioModal("none");
+          toast.success("Biometric settings reset due to missing device key.");
+          return;
+        }
+        throw signErr;
+      }
 
       const vRes = await callEdgeFunction("device-management", {
         action: "verify_biometric_setting_change",
@@ -1069,8 +1110,6 @@ function SecurityPage() {
     setLoginBioBusy(true);
 
     try {
-      // Password re-auth — refreshes JWT so register-biometric-login's
-      // 60-second freshness window passes. No OTP needed.
       const { error: reauthErr } = await supabase.auth.signInWithPassword({
         email: user!.email!,
         password: loginBioPassword,
@@ -1083,7 +1122,6 @@ function SecurityPage() {
       const deviceName = getDeviceName();
 
       if (loginBioPendingAction === "enable") {
-        // Prompt biometrics first so we know the user can actually do it
         await authenticateWithBiometrics("Enable biometric sign-in for VevuPay");
 
         const { data, error } = await supabase.functions.invoke(
