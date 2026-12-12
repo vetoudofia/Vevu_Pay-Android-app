@@ -1,0 +1,624 @@
+// src/routes/_authenticated/airtime-to-cash.tsx
+import { createFileRoute, Link } from "@tanstack/react-router";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useEffect, useMemo, useState } from "react";
+import {
+  ArrowLeft,
+  ArrowRightLeft,
+  CheckCircle2,
+  Info,
+  Loader2,
+  RefreshCw,
+  ShieldAlert,
+  Smartphone,
+} from "lucide-react";
+import { toast } from "sonner";
+import { supabase } from "@/lib/supabase";
+import { useAuth } from "@/hooks/use-auth";
+import { invalidateAfterPurchase } from "@/lib/query-invalidations";
+
+export const Route = createFileRoute("/_authenticated/airtime-to-cash")({
+  head: () => ({ meta: [{ title: "Airtime to Cash — VevuPay" }] }),
+  component: AirtimeToCashPage,
+});
+
+interface A2CBiller {
+  id: number;
+  name: string;
+  code: "MTN" | "AIRTEL" | string;
+  network: string;
+  min_amount: number;
+  max_amount: number;
+  convert_percent: number;
+  you_receive_preview?: number;
+  requires_otp?: boolean;
+  requires_prepare?: boolean;
+  requires_transfer_otp?: boolean;
+  requires_share_pin?: boolean;
+  share_pin_help?: string[] | null;
+}
+
+interface SessionState {
+  session_id: string;
+  phone: string;
+  convert_percent: number;
+  airtime_balance?: number | null;
+  airtime_value?: string | null;
+  expires_at?: string;
+}
+
+interface ConversionResult {
+  id: string;
+  reference: string;
+  status: string;
+  biller_code: string;
+  phone: string;
+  face_amount: number;
+  credit_amount: number;
+  convert_percent: number;
+  wallet_credited: boolean;
+  airtime_balance?: number | null;
+  airtime_value?: string | null;
+}
+
+function formatNgn(amount: number): string {
+  return `₦${amount.toLocaleString("en-NG", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
+
+function createUuid(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `a2c_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+async function invokeA2C<T>(payload: Record<string, unknown>): Promise<T> {
+  const { data, error } = await supabase.functions.invoke("airtime-to-cash", {
+    body: payload,
+  });
+  if (error) {
+    throw new Error(error.message || "Request failed");
+  }
+  const parsed = data as { success?: boolean; message?: string; data?: T };
+  if (parsed?.success === false) {
+    throw new Error(parsed.message || "Operation failed");
+  }
+  return (parsed?.data ?? parsed) as T;
+}
+
+function AirtimeToCashPage() {
+  const { user } = useAuth();
+  const queryClient = useQueryClient();
+
+  const [selectedCode, setSelectedCode] = useState<"MTN" | "AIRTEL">("MTN");
+  const [phone, setPhone] = useState("");
+  const [otpSent, setOtpSent] = useState(false);
+  const [otpCode, setOtpCode] = useState("");
+  const [sessionState, setSessionState] = useState<SessionState | null>(null);
+
+  const [amountInput, setAmountInput] = useState("");
+  const [sharePin, setSharePin] = useState("");
+  const [idempotencyKey, setIdempotencyKey] = useState(() => createUuid());
+  const [receipt, setReceipt] = useState<ConversionResult | null>(null);
+
+  const {
+    data: billers = [],
+    isLoading: isLoadingBillers,
+    isError: isBillersError,
+    refetch: refetchBillers,
+  } = useQuery<A2CBiller[]>({
+    queryKey: ["a2c-billers", user?.id],
+    enabled: !!user?.id,
+    staleTime: 60_000,
+    queryFn: async () => {
+      const { data, error } = await supabase.functions.invoke("airtime-to-cash", {
+        body: { action: "billers" },
+      });
+      if (error) throw new Error(error.message);
+      const res = data as { success?: boolean; data?: A2CBiller[] };
+      if (!res?.success || !Array.isArray(res.data)) {
+        throw new Error("Could not load Airtime to Cash networks");
+      }
+      return res.data;
+    },
+  });
+
+  const activeBiller = useMemo(
+    () =>
+      billers.find((b) => String(b.code).toUpperCase() === selectedCode) ?? null,
+    [billers, selectedCode],
+  );
+
+  // Reset session when network changes
+  useEffect(() => {
+    setOtpSent(false);
+    setOtpCode("");
+    setSessionState(null);
+    setReceipt(null);
+    setIdempotencyKey(createUuid());
+  }, [selectedCode]);
+
+  const sendOtpMutation = useMutation({
+    mutationFn: () =>
+      invokeA2C<{ phone?: string; otp_sent?: boolean }>({
+        action: "send_otp",
+        biller_code: "MTN",
+        phone,
+      }),
+    onSuccess: () => {
+      setOtpSent(true);
+      toast.success("OTP sent to your MTN line");
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const verifyOtpMutation = useMutation({
+    mutationFn: () =>
+      invokeA2C<SessionState>({
+        action: "verify_otp",
+        biller_code: "MTN",
+        phone,
+        otp: otpCode,
+      }),
+    onSuccess: (data) => {
+      setSessionState(data);
+      toast.success("MTN line verified");
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const prepareAirtelMutation = useMutation({
+    mutationFn: () =>
+      invokeA2C<SessionState>({
+        action: "prepare",
+        biller_code: "AIRTEL",
+        phone,
+      }),
+    onSuccess: (data) => {
+      setSessionState(data);
+      toast.success("Airtel session ready. Check SMS for transfer OTP.");
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const refreshBalanceMutation = useMutation({
+    mutationFn: () =>
+      invokeA2C<{ airtime_balance?: number | null; airtime_value?: string | null }>({
+        action: "refresh_balance",
+        session_id: sessionState?.session_id,
+      }),
+    onSuccess: (data) => {
+      setSessionState((prev) =>
+        prev
+          ? {
+              ...prev,
+              airtime_balance: data.airtime_balance ?? prev.airtime_balance,
+              airtime_value: data.airtime_value ?? prev.airtime_value,
+            }
+          : prev,
+      );
+      toast.success("Airtime balance refreshed");
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const convertMutation = useMutation({
+    mutationFn: async () => {
+      const faceAmount = Number(amountInput);
+      const payload: Record<string, unknown> = {
+        action: "convert",
+        session_id: sessionState?.session_id,
+        amount: faceAmount,
+        pin: sharePin,
+        idempotency_key: idempotencyKey,
+      };
+      if (selectedCode === "AIRTEL") {
+        payload.otp = otpCode;
+      }
+      const { data, error } = await supabase.functions.invoke("airtime-to-cash", {
+        body: payload,
+      });
+      if (error) throw new Error(error.message);
+      const parsed = data as {
+        success?: boolean;
+        message?: string;
+        data?: ConversionResult;
+      };
+      if (!parsed?.data) {
+        throw new Error(parsed?.message || "Conversion failed");
+      }
+      return {
+        ok: Boolean(parsed.success),
+        message: parsed.message || "Conversion processed",
+        result: parsed.data,
+      };
+    },
+    onSuccess: ({ ok, message, result }) => {
+      setReceipt(result);
+      setSharePin("");
+      setOtpCode("");
+      setIdempotencyKey(createUuid());
+      if (ok && result.wallet_credited) {
+        toast.success(message);
+        if (user?.id) {
+          void invalidateAfterPurchase(queryClient, user.id);
+        }
+        if (selectedCode === "MTN") {
+          setSessionState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  airtime_balance:
+                    result.airtime_balance !== undefined &&
+                    result.airtime_balance !== null
+                      ? Number(result.airtime_balance)
+                      : prev.airtime_balance,
+                  airtime_value:
+                    typeof result.airtime_value === "string"
+                      ? result.airtime_value
+                      : prev.airtime_value,
+                }
+              : prev,
+          );
+        }
+      } else {
+        toast.info(message);
+      }
+    },
+    onError: (err: Error) => toast.error(err.message),
+  });
+
+  const faceAmountNum = Number(amountInput);
+  const ratePercent =
+    sessionState?.convert_percent ?? activeBiller?.convert_percent ?? 0;
+  const estimatedCredit =
+    Number.isFinite(faceAmountNum) && faceAmountNum > 0
+      ? (faceAmountNum * ratePercent) / 100
+      : 0;
+
+  return (
+    <div className="space-y-6 pb-20">
+      {/* Header */}
+      <div className="flex items-center gap-3">
+        <Link
+          to="/dashboard"
+          aria-label="Back to dashboard"
+          className="rounded-2xl border border-slate-800 bg-slate-900/90 p-2.5 text-slate-300 transition hover:border-slate-700 hover:text-white"
+        >
+          <ArrowLeft className="h-4 w-4" />
+        </Link>
+        <div>
+          <h1 className="flex items-center gap-2 text-lg font-extrabold tracking-tight text-white">
+            <ArrowRightLeft className="h-5 w-5 text-cyan-400" />
+            Airtime to Cash
+          </h1>
+          <p className="text-xs text-slate-400">
+            Convert airtime on your line directly into your VevuPay wallet
+          </p>
+        </div>
+      </div>
+
+      {/* Receipt Banner */}
+      {receipt && (
+        <section
+          className={`rounded-3xl border p-5 space-y-2.5 ${
+            receipt.wallet_credited
+              ? "border-emerald-500/40 bg-emerald-950/25"
+              : "border-amber-500/40 bg-amber-950/20"
+          }`}
+        >
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-2 text-sm font-extrabold text-white">
+              <CheckCircle2
+                className={`h-4 w-4 ${
+                  receipt.wallet_credited ? "text-emerald-400" : "text-amber-300"
+                }`}
+              />
+              {receipt.wallet_credited
+                ? "Wallet Credited"
+                : `Status: ${receipt.status}`}
+            </span>
+            <span className="font-mono text-xs text-slate-300">
+              {receipt.reference}
+            </span>
+          </div>
+          <p className="text-xs text-slate-300">
+            Converted <strong className="text-white">{formatNgn(receipt.face_amount)}</strong>{" "}
+            ({receipt.biller_code} · {receipt.phone}) at{" "}
+            <strong className="text-cyan-300">{receipt.convert_percent}%</strong> →{" "}
+            <strong className="text-emerald-300">
+              {formatNgn(receipt.credit_amount)}
+            </strong>
+          </p>
+          {typeof receipt.airtime_value === "string" && receipt.airtime_value && (
+            <p className="text-xs text-slate-400">
+              Remaining line airtime: {receipt.airtime_value}
+            </p>
+          )}
+        </section>
+      )}
+
+      {/* Step 1: Select Network & Rate */}
+      <section className="rounded-3xl border border-slate-800/80 bg-slate-900/70 p-5 space-y-4">
+        <div className="flex items-center justify-between">
+          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+            1. Select Network
+          </h2>
+          {activeBiller && (
+            <span className="rounded-full bg-cyan-500/15 px-3 py-1 text-xs font-bold text-cyan-300">
+              Rate: {activeBiller.convert_percent}%
+            </span>
+          )}
+        </div>
+
+        {isBillersError ? (
+          <div className="flex items-center justify-between rounded-2xl border border-rose-500/30 bg-rose-950/20 p-3 text-xs text-rose-200">
+            <span>Unable to load networks</span>
+            <button
+              type="button"
+              onClick={() => void refetchBillers()}
+              className="font-bold text-rose-300 underline"
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-2 gap-3">
+            {(["MTN", "AIRTEL"] as const).map((code) => {
+              const info = billers.find(
+                (b) => String(b.code).toUpperCase() === code,
+              );
+              const selected = selectedCode === code;
+              return (
+                <button
+                  key={code}
+                  type="button"
+                  onClick={() => setSelectedCode(code)}
+                  className={`flex flex-col items-start rounded-2xl border p-3.5 text-left transition ${
+                    selected
+                      ? "border-cyan-400 bg-cyan-500/10 text-white"
+                      : "border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700"
+                  }`}
+                >
+                  <span className="text-sm font-extrabold">{info?.name || code}</span>
+                  <span className="mt-0.5 text-[11px] text-slate-400">
+                    {isLoadingBillers
+                      ? "Loading rate..."
+                      : info
+                        ? `${info.convert_percent}% payout · ${formatNgn(info.min_amount)}–${formatNgn(info.max_amount)}`
+                        : "Check availability"}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Phone Number */}
+        <div className="space-y-1.5">
+          <label className="text-xs font-semibold text-slate-300">
+            {selectedCode} Phone Number
+          </label>
+          <div className="relative">
+            <Smartphone className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+            <input
+              type="tel"
+              inputMode="numeric"
+              maxLength={14}
+              value={phone}
+              onChange={(e) => {
+                setPhone(e.target.value);
+                setSessionState(null);
+                setOtpSent(false);
+              }}
+              placeholder={
+                selectedCode === "MTN" ? "e.g. 08031234567" : "e.g. 08021234567"
+              }
+              className="w-full rounded-2xl border border-slate-800 bg-slate-950 py-2.5 pl-10 pr-4 text-sm text-white outline-none focus:border-cyan-400"
+            />
+          </div>
+        </div>
+
+        {/* MTN OTP Flow vs Airtel Prepare Flow */}
+        {selectedCode === "MTN" ? (
+          <div className="space-y-3">
+            {!sessionState ? (
+              <>
+                <button
+                  type="button"
+                  disabled={!phone.trim() || sendOtpMutation.isPending}
+                  onClick={() => sendOtpMutation.mutate()}
+                  className="flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-800 py-2.5 text-xs font-bold text-cyan-300 transition hover:bg-slate-700 disabled:opacity-45"
+                >
+                  {sendOtpMutation.isPending ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : null}
+                  {otpSent ? "Resend MTN OTP" : "Send MTN OTP"}
+                </button>
+
+                {otpSent && (
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value)}
+                      placeholder="Enter SMS OTP"
+                      className="flex-1 rounded-2xl border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-cyan-400"
+                    />
+                    <button
+                      type="button"
+                      disabled={!otpCode.trim() || verifyOtpMutation.isPending}
+                      onClick={() => verifyOtpMutation.mutate()}
+                      className="rounded-2xl bg-gradient-to-r from-blue-600 to-cyan-600 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-45"
+                    >
+                      {verifyOtpMutation.isPending ? "Verifying..." : "Verify OTP"}
+                    </button>
+                  </div>
+                )}
+              </>
+            ) : (
+              <div className="flex items-center justify-between rounded-2xl border border-emerald-500/30 bg-emerald-950/20 px-4 py-3 text-xs">
+                <div>
+                  <p className="font-bold text-emerald-300">MTN Line Verified</p>
+                  <p className="text-slate-300">
+                    Airtime balance:{" "}
+                    <strong className="text-white">
+                      {sessionState.airtime_value ||
+                        (sessionState.airtime_balance !== null &&
+                        sessionState.airtime_balance !== undefined
+                          ? formatNgn(Number(sessionState.airtime_balance))
+                          : "Available")}
+                    </strong>
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => refreshBalanceMutation.mutate()}
+                  disabled={refreshBalanceMutation.isPending}
+                  className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-1.5 font-semibold text-cyan-300 hover:bg-slate-800"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${
+                      refreshBalanceMutation.isPending ? "animate-spin" : ""
+                    }`}
+                  />
+                  Refresh
+                </button>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {!sessionState ? (
+              <button
+                type="button"
+                disabled={!phone.trim() || prepareAirtelMutation.isPending}
+                onClick={() => prepareAirtelMutation.mutate()}
+                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-blue-600 to-cyan-600 py-2.5 text-xs font-bold text-white transition hover:brightness-110 disabled:opacity-45"
+              >
+                {prepareAirtelMutation.isPending ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : null}
+                Continue (Send Airtel Transfer OTP)
+              </button>
+            ) : (
+              <div className="rounded-2xl border border-emerald-500/30 bg-emerald-950/20 px-4 py-3 text-xs text-emerald-200">
+                Airtel session prepared for <strong>{sessionState.phone}</strong>. Enter
+                the transfer OTP sent to your SMS and your Airtel share PIN below.
+              </div>
+            )}
+
+            {Array.isArray(activeBiller?.share_pin_help) &&
+              activeBiller.share_pin_help.length > 0 && (
+                <div className="rounded-2xl border border-slate-800 bg-slate-950/80 p-3 text-xs space-y-1">
+                  <p className="flex items-center gap-1.5 font-bold text-slate-300">
+                    <Info className="h-3.5 w-3.5 text-cyan-400" />
+                    Airtel Share PIN Help
+                  </p>
+                  <ul className="list-disc pl-5 text-slate-400 space-y-0.5">
+                    {activeBiller.share_pin_help.map((step, idx) => (
+                      <li key={idx}>{step}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+          </div>
+        )}
+      </section>
+
+      {/* Step 2: Convert Amount & Share PIN */}
+      <section className="rounded-3xl border border-slate-800/80 bg-slate-900/70 p-5 space-y-4">
+        <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
+          2. Convert Airtime
+        </h2>
+
+        <div className="space-y-1.5">
+          <label className="text-xs font-semibold text-slate-300">
+            Airtime Face Amount (₦)
+          </label>
+          <input
+            type="number"
+            inputMode="numeric"
+            min={activeBiller?.min_amount ?? 100}
+            max={activeBiller?.max_amount ?? 50000}
+            value={amountInput}
+            onChange={(e) => setAmountInput(e.target.value)}
+            placeholder="e.g. 1000"
+            className="w-full rounded-2xl border border-slate-800 bg-slate-950 px-4 py-2.5 text-sm text-white outline-none focus:border-cyan-400"
+          />
+        </div>
+
+        {selectedCode === "AIRTEL" && (
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-slate-300">
+              Airtel Transfer OTP (from SMS)
+            </label>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={otpCode}
+              onChange={(e) => setOtpCode(e.target.value)}
+              placeholder="Enter transfer OTP"
+              className="w-full rounded-2xl border border-slate-800 bg-slate-950 px-4 py-2.5 text-sm text-white outline-none focus:border-cyan-400"
+            />
+          </div>
+        )}
+
+        <div className="space-y-1.5">
+          <label className="text-xs font-semibold text-slate-300">
+            {selectedCode} Share PIN
+          </label>
+          <input
+            type="password"
+            inputMode="numeric"
+            value={sharePin}
+            onChange={(e) => setSharePin(e.target.value)}
+            placeholder="Enter network share PIN"
+            className="w-full rounded-2xl border border-slate-800 bg-slate-950 px-4 py-2.5 text-sm text-white outline-none focus:border-cyan-400"
+          />
+        </div>
+
+        <div className="flex items-center justify-between rounded-2xl border border-slate-800 bg-slate-950/90 px-4 py-3 text-xs">
+          <span className="text-slate-400">
+            You receive ({ratePercent}%)
+          </span>
+          <span className="text-base font-extrabold text-emerald-400">
+            {formatNgn(estimatedCredit)}
+          </span>
+        </div>
+
+        <p className="flex items-start gap-1.5 text-[11px] text-slate-400">
+          <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+          Your wallet is credited only after VendPower confirms the airtime transfer succeeds.
+        </p>
+
+        <button
+          type="button"
+          disabled={
+            !sessionState ||
+            !Number.isFinite(faceAmountNum) ||
+            faceAmountNum <= 0 ||
+            !sharePin.trim() ||
+            (selectedCode === "AIRTEL" && !otpCode.trim()) ||
+            convertMutation.isPending
+          }
+          onClick={() => convertMutation.mutate()}
+          className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 py-3 text-sm font-bold text-white shadow-lg shadow-emerald-500/20 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
+        >
+          {convertMutation.isPending ? (
+            <>
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Converting...
+            </>
+          ) : (
+            `Convert & Receive ${formatNgn(estimatedCredit)}`
+          )}
+        </button>
+      </section>
+    </div>
+  );
+}
