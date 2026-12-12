@@ -1202,6 +1202,11 @@ function PurchasePage() {
       } else {
         const rawBackendError = resData?.error || resData?.message || "Transaction failed";
         const cleanMsg = getCleanErrorMessage(rawBackendError);
+        
+        if (biometricContext) {
+          throw new Error(cleanMsg);
+        }
+
         if (cleanMsg.toLowerCase().includes("set up your pin") || cleanMsg.toLowerCase().includes("no pin")) {
           attemptReferenceRef.current = null;
           closeAllAuthModals();
@@ -1214,7 +1219,6 @@ function PurchasePage() {
           setPinError(cleanMsg);
           return;
         }
-        // Reset reference for generic API errors so the next attempt gets a fresh one
         attemptReferenceRef.current = null;
         closeAllAuthModals();
         setApiError(cleanMsg);
@@ -2224,7 +2228,7 @@ function PurchasePage() {
                 >
                   <input
                     ref={pinInputRef}
-                    type="number"
+                    type="tel"
                     inputMode="numeric"
                     pattern="[0-9]*"
                     maxLength={6}
