@@ -315,6 +315,14 @@ function PurchasePage() {
   const [pinError, setPinError] = useState<string | null>(null);
   const pinInputRef = useRef<HTMLInputElement>(null);
 
+  // ─── BIOMETRIC CHOICE MODAL STATE (add here if you have one) ───
+  // If you've added a "Choose fingerprint or PIN" modal since this file
+  // was captured, wire its state here. Then add its close call inside
+  // closeAllAuthModals() below. Nothing else needs to change.
+  //
+  // const [biometricChoiceModalOpen, setBiometricChoiceModalOpen] = useState(false);
+  // const [biometricLoading, setBiometricLoading] = useState(false);
+
   const [selectedCoupon, setSelectedCoupon] = useState<string>("");
   const [couponCode, setCouponCode] = useState<string>("");
   const [customCouponInput, setCustomCouponInput] = useState<string>("");
@@ -326,10 +334,29 @@ function PurchasePage() {
   const [showProviderModal, setShowProviderModal] = useState(false);
   const [airtimeNetworkMenuOpen, setAirtimeNetworkMenuOpen] = useState(false);
 
+  // ─── CLOSE HELPERS ───
+  // Legacy alias — kept so any existing code path that calls it still works.
   const closePinModal = () => {
     setPinModalOpen(false);
     setTransactionPin("");
     setPinError(null);
+  };
+
+  // Single source of truth for closing ALL auth-related modals.
+  // Every non-retryable error path calls this so the error popup
+  // is never blocked by a lingering modal.
+  const closeAllAuthModals = () => {
+    // PIN entry modal
+    setPinModalOpen(false);
+    setTransactionPin("");
+    setPinError(null);
+
+    // "Set up your PIN" prompt
+    setPinSetupPromptOpen(false);
+
+    // ─── If you have a biometric choice modal, uncomment and use: ───
+    // setBiometricChoiceModalOpen(false);
+    // setBiometricLoading(false);
   };
 
   const { data: wallet } = useQuery({
@@ -971,7 +998,7 @@ function PurchasePage() {
         if (!phoneResult.valid) {
           toast.error(phoneResult.error);
           setLoading(false);
-          closePinModal();
+          closeAllAuthModals();
           return;
         }
         payload.recipient = phoneResult.cleaned || recipient.replace(/\D/g, "");
@@ -991,7 +1018,7 @@ function PurchasePage() {
         setSelectedCoupon("");
         setCouponCode("");
         setCustomCouponInput("");
-        closePinModal();
+        closeAllAuthModals();
         const isProcessing = resData.status === "processing" || resData.status === "pending";
         if (isProcessing) {
           toast.success("Order received. Your exam pins will appear in Transactions shortly.");
@@ -1022,17 +1049,19 @@ function PurchasePage() {
         const rawBackendError = resData?.error || resData?.message || "Transaction failed";
         const cleanMsg = getCleanErrorMessage(rawBackendError);
         if (cleanMsg.toLowerCase().includes("set up your pin") || cleanMsg.toLowerCase().includes("no pin")) {
-          closePinModal();
+          closeAllAuthModals();
           setHasPin(false);
           setPinSetupPromptOpen(true);
           return;
         }
+        // Retryable: keep the PIN modal open so the user can re-enter.
         if (cleanMsg.toLowerCase().includes("pin")) {
           setTransactionPin("");
           setPinError(cleanMsg);
           return;
         }
-        closePinModal();
+        // Everything else: close ALL auth modals so the error popup is visible.
+        closeAllAuthModals();
         setApiError(cleanMsg);
       }
     } finally {
@@ -1043,7 +1072,7 @@ function PurchasePage() {
   const confirmPurchase = async () => {
     if (submitInFlightRef.current || loading) return;
     if (isNetworkMismatch) {
-      closePinModal();
+      closeAllAuthModals();
       setApiError(`This is not a valid ${selectedProviderName} network. Transaction aborted to prevent loss.`);
       return;
     }
@@ -1059,14 +1088,14 @@ function PurchasePage() {
     } catch (err: any) {
       const cleanMsg = getCleanErrorMessage(err);
       if (cleanMsg.toLowerCase().includes("set up your pin") || cleanMsg.toLowerCase().includes("no pin")) {
-        closePinModal();
+        closeAllAuthModals();
         setHasPin(false);
         setPinSetupPromptOpen(true);
       } else if (cleanMsg.toLowerCase().includes("pin")) {
         setTransactionPin("");
         setPinError(cleanMsg);
       } else {
-        closePinModal();
+        closeAllAuthModals();
         setApiError(cleanMsg);
       }
     } finally {
