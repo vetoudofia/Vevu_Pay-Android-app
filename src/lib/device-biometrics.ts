@@ -135,16 +135,12 @@ export async function enrollTransactionBiometricKey(currentPassword: string): Pr
   const publicKeyB64 = bufferToBase64(publicKeySpki);
   const privateKeyB64 = bufferToBase64(privateKeyPkcs8);
 
+  // This call will throw if the password is incorrect
   const challengeRes = await callEdgeFunction<any>("device-management", {
     action: "issue_key_challenge",
     device_id: deviceId,
     current_password: currentPassword,
   });
-
-  // FIX: Throw the actual backend error (e.g., "Incorrect account password.")
-  if (challengeRes?.error) {
-    throw new Error(challengeRes.error);
-  }
 
   if (!challengeRes?.challenge_id || !challengeRes?.signed_message) {
     throw new Error("Could not obtain enrollment challenge.");
@@ -219,7 +215,6 @@ export async function createTransactionChallenge(params: {
     transaction_reference: params.reference,
     transaction_payload_hash: params.payloadHash,
   });
-  if (res?.error) throw new Error(res.error);
   if (!res?.challenge_id || !res?.nonce || !res?.signed_message) {
     throw new Error("Challenge creation failed.");
   }
