@@ -25,8 +25,8 @@ import {
   isBiometricAvailable,
   authenticateWithBiometrics,
   retrieveBiometricCredential,
-  isBiometricLoginHintEnabled,
   clearBiometricCredential,
+  hasStoredBiometricCredential,
 } from '@/lib/biometrics';
 
 export const Route = createFileRoute('/auth')({
@@ -73,11 +73,8 @@ function readPendingSignup(): {
 } | null {
   try {
     const saved = localStorage.getItem('vevupay_pending_signup');
-
     if (!saved) return null;
-
     const parsed = JSON.parse(saved);
-
     if (
       parsed?.email &&
       typeof parsed?.expiry === 'number' &&
@@ -92,12 +89,10 @@ function readPendingSignup(): {
             : '',
       };
     }
-
     localStorage.removeItem('vevupay_pending_signup');
   } catch {
     // Ignore malformed storage.
   }
-
   return null;
 }
 
@@ -115,9 +110,7 @@ function getSafeAuthError(err: any, fallback: string): string {
     typeof err === 'string'
       ? err
       : err?.body?.error || err?.data?.error || err?.message;
-
   if (!raw || typeof raw !== 'string') return fallback;
-
   return raw.trim() || fallback;
 }
 
@@ -182,14 +175,10 @@ function AuthPage() {
   };
 
   useEffect(() => {
-    const savedCooldown = localStorage.getItem(
-      'vevupay_resend_cooldown'
-    );
-
+    const savedCooldown = localStorage.getItem('vevupay_resend_cooldown');
     if (savedCooldown) {
       const expiresAt = Number(savedCooldown);
       const remaining = Math.ceil((expiresAt - Date.now()) / 1000);
-
       if (remaining > 0) {
         setResendSeconds(remaining);
       } else {
@@ -200,31 +189,35 @@ function AuthPage() {
 
   useEffect(() => {
     if (resendSeconds <= 0) return;
-
     const timer = window.setInterval(() => {
       setResendSeconds((current) => {
         if (current <= 1) {
           localStorage.removeItem('vevupay_resend_cooldown');
           return 0;
         }
-
         return current - 1;
       });
     }, 1000);
-
     return () => window.clearInterval(timer);
   }, [resendSeconds > 0]);
 
-  // CHECK BIOMETRIC AVAILABILITY ON MOUNT
+  // ── BIOMETRIC LOGIN AVAILABILITY ──
+  // Authoritative check: ask the Keychain whether a credential is stored.
+  // This survives logout because the credential lives in the Keychain,
+  // not in localStorage that clearSupabaseClientStorage wipes.
   useEffect(() => {
     let cancelled = false;
-
     (async () => {
       const available = await isBiometricAvailable();
       if (cancelled) return;
-      setBiometricReady(available && isBiometricLoginHintEnabled());
+      if (!available) {
+        setBiometricReady(false);
+        return;
+      }
+      const stored = await hasStoredBiometricCredential();
+      if (cancelled) return;
+      setBiometricReady(stored);
     })();
-
     return () => {
       cancelled = true;
     };
@@ -233,25 +226,18 @@ function AuthPage() {
   const startResendCountdown = () => {
     const seconds = 60;
     const expiresAt = Date.now() + seconds * 1000;
-
-    localStorage.setItem(
-      'vevupay_resend_cooldown',
-      expiresAt.toString()
-    );
-
+    localStorage.setItem('vevupay_resend_cooldown', expiresAt.toString());
     setResendSeconds(seconds);
   };
 
   const formatCountdown = () => {
     const minutes = Math.floor(resendSeconds / 60);
     const seconds = resendSeconds % 60;
-
     return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
   };
 
   useEffect(() => {
     let active = true;
-
     if (!isLoading && user) {
       supabase
         .from('profiles')
@@ -267,11 +253,9 @@ function AuthPage() {
             clearSupabaseClientStorage({ includeAccountKeys: true });
             clearAuthFlowStorage();
             clearSensitiveFields();
-
             toast.error(
               'This account is currently frozen. Please contact support at vevupaysecurity@gmail.com to unfreeze it.'
             );
-
             return;
           }
 
@@ -286,7 +270,6 @@ function AuthPage() {
           }
         });
     }
-
     return () => {
       active = false;
     };
@@ -295,7 +278,6 @@ function AuthPage() {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const ref = params.get('ref');
-
     if (ref) {
       setReferralCode(ref.trim().toUpperCase());
       setMode('signup');
@@ -306,41 +288,17 @@ function AuthPage() {
     pw: string
   ): { valid: boolean; message: string } => {
     if (pw.length < 8)
-      return {
-        valid: false,
-        message: 'Password must be at least 8 characters',
-      };
-
+      return { valid: false, message: 'Password must be at least 8 characters' };
     if (pw.length > 128)
-      return {
-        valid: false,
-        message: 'Password must be at most 128 characters',
-      };
-
+      return { valid: false, message: 'Password must be at most 128 characters' };
     if (!/[A-Z]/.test(pw))
-      return {
-        valid: false,
-        message: 'Password must contain at least one uppercase letter',
-      };
-
+      return { valid: false, message: 'Password must contain at least one uppercase letter' };
     if (!/[a-z]/.test(pw))
-      return {
-        valid: false,
-        message: 'Password must contain at least one lowercase letter',
-      };
-
+      return { valid: false, message: 'Password must contain at least one lowercase letter' };
     if (!/[0-9]/.test(pw))
-      return {
-        valid: false,
-        message: 'Password must contain at least one number',
-      };
-
+      return { valid: false, message: 'Password must contain at least one number' };
     if (!/[!@#$%^&*(),.?":{}|<>]/.test(pw))
-      return {
-        valid: false,
-        message: 'Password must contain at least one special character',
-      };
-
+      return { valid: false, message: 'Password must contain at least one special character' };
     return { valid: true, message: '' };
   };
 
@@ -348,21 +306,14 @@ function AuthPage() {
     code: string
   ): Promise<{ valid: boolean; message: string }> => {
     if (!code) return { valid: true, message: '' };
-
     try {
       const { data, error } = await supabase.rpc('check_referral_code', {
         code: code.trim().toUpperCase(),
       });
-
       if (error) {
-        return {
-          valid: false,
-          message: 'Error validating referral code',
-        };
+        return { valid: false, message: 'Error validating referral code' };
       }
-
       if (data === true) return { valid: true, message: '' };
-
       return {
         valid: false,
         message: `Invalid referral code: "${code}". Please check and try again.`,
@@ -379,13 +330,9 @@ function AuthPage() {
     try {
       const { data, error } = await supabase.functions.invoke(
         'manage-user-notification',
-        {
-          body: { action: 'welcome' },
-        }
+        { body: { action: 'welcome' } }
       );
-
       if (error || !data?.success) return false;
-
       return true;
     } catch {
       return false;
@@ -396,15 +343,10 @@ function AuthPage() {
     loginEmail: string,
     loginPassword: string
   ) => {
-    const res =
-      await callPublicEdgeFunction<LoginRateLimitResponse>(
-        'login-with-rate-limit',
-        {
-          identifier: loginEmail,
-          password: loginPassword,
-        }
-      );
-
+    const res = await callPublicEdgeFunction<LoginRateLimitResponse>(
+      'login-with-rate-limit',
+      { identifier: loginEmail, password: loginPassword }
+    );
     if (
       !res?.success ||
       !res?.session?.access_token ||
@@ -412,22 +354,17 @@ function AuthPage() {
     ) {
       throw new Error(res?.error || 'Invalid login credentials.');
     }
-
     const { data: sessionData, error: sessionError } =
       await supabase.auth.setSession({
         access_token: res.session.access_token,
         refresh_token: res.session.refresh_token,
       });
-
     if (sessionError || !sessionData.user) {
       throw new Error(
         sessionError?.message || 'Unable to establish your session.'
       );
     }
-
-    return {
-      user: sessionData.user,
-    };
+    return { user: sessionData.user };
   };
 
   const finalizeVerifiedSignIn = async (
@@ -442,7 +379,6 @@ function AuthPage() {
       loginEmail,
       loginPassword
     );
-
     const signedInUser = loginResult.user;
 
     const { data: profile, error: profileErr } = await supabase
@@ -457,43 +393,35 @@ function AuthPage() {
       clearAuthFlowStorage();
       setMode('signin');
       clearSensitiveFields();
-
       setErrorMessage(
         'This account is currently frozen. Please contact support at vevupaysecurity@gmail.com to unfreeze it.'
       );
-
       return false;
     }
 
     if (profileErr || profile?.is_verified === false) {
       await supabase.auth.signOut({ scope: 'local' });
       clearSupabaseClientStorage({ includeAccountKeys: false });
-
       setEmail(loginEmail);
       clearSensitiveFields();
       setMode('signup-unverified');
-
       setErrorMessage(
         options?.fallbackSignInMessage ||
           'Please verify your email address to continue.'
       );
-
       return false;
     }
 
     if (options?.onPostVerifySuccess) {
       await options.onPostVerifySuccess(signedInUser.id);
     }
-
     clearSensitiveFields();
-
     return true;
   };
 
   const handleTriggerSignupOTP = async (signupEmail: string) => {
     const normalizedEmail = signupEmail.trim().toLowerCase();
     const normalizedReferralCode = referralCode.trim().toUpperCase();
-
     const res = await callPublicEdgeFunction<{
       success: boolean;
       error?: string;
@@ -501,11 +429,9 @@ function AuthPage() {
       email: normalizedEmail,
       purpose: 'signup_verification',
     });
-
     if (!res.success) {
       throw new Error(res.error || 'Failed to send verification code');
     }
-
     localStorage.setItem(
       'vevupay_pending_signup',
       JSON.stringify({
@@ -514,33 +440,25 @@ function AuthPage() {
         referralCode: normalizedReferralCode,
       })
     );
-
     setSignupOtp('');
     setErrorMessage(null);
     startResendCountdown();
     setMode('signup-otp');
-
     toast.success('Verification code sent to your email!');
   };
 
   const handleVerifySignupOTP = async (e: React.FormEvent) => {
     e.preventDefault();
-
     if (busy) return;
-
     setErrorMessage(null);
-
     if (signupOtp.length !== 6) {
       setErrorMessage('Enter the complete 6-digit verification code.');
       return;
     }
-
     setBusy(true);
-
     try {
       const normalizedEmail = email.trim().toLowerCase();
       const codeToVerify = signupOtp.trim();
-
       const verification = await callPublicEdgeFunction<{
         success: boolean;
         error?: string;
@@ -549,22 +467,16 @@ function AuthPage() {
         otpCode: codeToVerify,
         purpose: 'signup_verification',
       });
-
       const alreadyUsedMsg =
         typeof verification?.error === 'string' &&
         verification.error.toLowerCase().includes('already') &&
         verification.error.toLowerCase().includes('used');
-
       if (!verification?.success && !alreadyUsedMsg) {
-        throw new Error(
-          verification?.error || 'Invalid or expired code'
-        );
+        throw new Error(verification?.error || 'Invalid or expired code');
       }
-
       clearAuthFlowStorage();
       setSignupOtp('');
       setResendSeconds(0);
-
       if (password) {
         try {
           const loggedIn = await finalizeVerifiedSignIn(
@@ -576,42 +488,29 @@ function AuthPage() {
               },
             }
           );
-
           if (loggedIn) {
-            toast.success(
-              'Email verified! Your VevuPay account is ready.'
-            );
-
+            toast.success('Email verified! Your VevuPay account is ready.');
             navigate({ to: '/dashboard', replace: true });
           }
-
           return;
         } catch (postVerifyErr: any) {
           setMode('signin');
           clearSensitiveFields();
-
           toast.success('Email verified! Please sign in to continue.');
-
           setErrorMessage(
             getSafeAuthError(
               postVerifyErr,
               'Email verified. Please sign in with your password.'
             )
           );
-
           return;
         }
       }
-
       setMode('signin');
       clearSensitiveFields();
-
-      toast.success(
-        'Email verified! Please sign in with your password.'
-      );
+      toast.success('Email verified! Please sign in with your password.');
     } catch (err: any) {
       setSignupOtp('');
-
       setErrorMessage(
         getSafeAuthError(err, 'Verification failed. Please try again.')
       );
@@ -622,10 +521,8 @@ function AuthPage() {
 
   const handleResendSignupOTP = async () => {
     if (busy || resendSeconds > 0) return;
-
     setErrorMessage(null);
     setBusy(true);
-
     try {
       await handleTriggerSignupOTP(email.trim().toLowerCase());
     } catch (err: any) {
@@ -639,15 +536,11 @@ function AuthPage() {
 
   const handleSendOTP = async (e: React.FormEvent) => {
     e.preventDefault();
-
     if (busy) return;
-
     setErrorMessage(null);
     setBusy(true);
-
     try {
       const normalizedEmail = forgotEmail.trim().toLowerCase();
-
       const res = await callPublicEdgeFunction<{
         success: boolean;
         error?: string;
@@ -655,22 +548,16 @@ function AuthPage() {
         email: normalizedEmail,
         purpose: 'password_reset',
       });
-
       if (!res.success) {
-        throw new Error(
-          res.error || 'Unable to process request right now.'
-        );
+        throw new Error(res.error || 'Unable to process request right now.');
       }
-
       setForgotEmail(normalizedEmail);
       setOtpCode('');
       setErrorMessage(null);
       startResendCountdown();
-
       toast.success(
         'If an account matches that email, a verification code has been sent.'
       );
-
       setMode('otp-verify');
     } catch (err: any) {
       setErrorMessage(
@@ -686,10 +573,8 @@ function AuthPage() {
 
   const handleResendPasswordOTP = async () => {
     if (busy || resendSeconds > 0) return;
-
     setErrorMessage(null);
     setBusy(true);
-
     try {
       const res = await callPublicEdgeFunction<{
         success: boolean;
@@ -698,16 +583,11 @@ function AuthPage() {
         email: forgotEmail.trim().toLowerCase(),
         purpose: 'password_reset',
       });
-
       if (!res.success) {
-        throw new Error(
-          res.error || 'Could not resend verification code'
-        );
+        throw new Error(res.error || 'Could not resend verification code');
       }
-
       setOtpCode('');
       startResendCountdown();
-
       toast.success(
         'If an account matches that email, a new verification code has been sent.'
       );
@@ -722,12 +602,9 @@ function AuthPage() {
 
   const handleVerifyOTP = async (e: React.FormEvent) => {
     e.preventDefault();
-
     if (busy) return;
-
     setErrorMessage(null);
     setBusy(true);
-
     try {
       const res = await callPublicEdgeFunction<{
         success: boolean;
@@ -737,11 +614,9 @@ function AuthPage() {
         otpCode: otpCode.trim(),
         purpose: 'password_reset',
       });
-
       if (!res.success) {
         throw new Error(res.error || 'Invalid code');
       }
-
       toast.success('Code verified! Please set a new password.');
       setMode('reset-password');
     } catch (err: any) {
@@ -754,20 +629,15 @@ function AuthPage() {
 
   const handleResetPassword = async (e: React.FormEvent) => {
     e.preventDefault();
-
     if (busy) return;
-
     setErrorMessage(null);
     setBusy(true);
-
     try {
       const pwValidation = validatePassword(newPassword);
-
       if (!pwValidation.valid) {
         setErrorMessage(pwValidation.message);
         return;
       }
-
       const res = await callPublicEdgeFunction<{
         success: boolean;
         error?: string;
@@ -776,22 +646,17 @@ function AuthPage() {
         newPassword,
         otpCode: otpCode.trim(),
       });
-
       if (!res.success) {
         throw new Error(res.error || 'Failed to reset password');
       }
-
       toast.success('Password reset successful! Please sign in.');
-
       setMode('signin');
       clearSensitiveFields();
       setForgotEmail('');
       setResendSeconds(0);
       clearAuthFlowStorage();
     } catch (err: any) {
-      setErrorMessage(
-        getSafeAuthError(err, 'Failed to reset password')
-      );
+      setErrorMessage(getSafeAuthError(err, 'Failed to reset password'));
     } finally {
       setBusy(false);
     }
@@ -801,10 +666,8 @@ function AuthPage() {
     if (biometricBusy) return;
     setBiometricBusy(true);
     setErrorMessage(null);
-
     try {
       await authenticateWithBiometrics('Sign in to VevuPay');
-
       const creds = await retrieveBiometricCredential();
       if (!creds) {
         await clearBiometricCredential();
@@ -813,7 +676,6 @@ function AuthPage() {
           'Biometric credentials are missing. Please sign in with your password.'
         );
       }
-
       const res = await callPublicEdgeFunction<{
         success: boolean;
         token_hash?: string;
@@ -823,7 +685,6 @@ function AuthPage() {
         device_id: creds.deviceId,
         credential_token: creds.credentialToken,
       });
-
       if (!res.success || !res.token_hash) {
         if (/expired|disabled|unrecognized|invalid/i.test(res.error || '')) {
           await clearBiometricCredential();
@@ -831,19 +692,16 @@ function AuthPage() {
         }
         throw new Error(res.error || 'Biometric sign-in failed.');
       }
-
       const { data: sessionData, error: sessionError } =
         await supabase.auth.verifyOtp({
           type: 'magiclink',
           token_hash: res.token_hash,
         });
-
       if (sessionError || !sessionData.user) {
         throw new Error(
           sessionError?.message || 'Could not establish session.'
         );
       }
-
       toast.success('Welcome back!');
       navigate({ to: '/dashboard', replace: true });
     } catch (err: any) {
@@ -856,51 +714,37 @@ function AuthPage() {
 
   const handleSignInOrSignUp = async (e: React.FormEvent) => {
     e.preventDefault();
-
     if (busy) return;
-
     setErrorMessage(null);
     setBusy(true);
-
     try {
       if (mode === 'signup') {
         if (!agreedToTerms) {
           setErrorMessage('You must agree to the Terms.');
           return;
         }
-
         if (!firstName.trim() || !lastName.trim()) {
           setErrorMessage('First name and last name are required');
           return;
         }
-
         const normalizedEmail = email.trim().toLowerCase();
-
         if (!normalizedEmail) {
           setErrorMessage('Enter a valid email address.');
           return;
         }
-
         const pwValidation = validatePassword(password);
-
         if (!pwValidation.valid) {
           setErrorMessage(pwValidation.message);
           return;
         }
-
         const normalizedReferralCode = referralCode.trim().toUpperCase();
-
         if (normalizedReferralCode) {
-          const validation = await validateReferralCode(
-            normalizedReferralCode
-          );
-
+          const validation = await validateReferralCode(normalizedReferralCode);
           if (!validation.valid) {
             setErrorMessage(validation.message);
             return;
           }
         }
-
         const result = await signUp(
           normalizedEmail,
           password,
@@ -911,20 +755,12 @@ function AuthPage() {
           undefined,
           normalizedReferralCode || undefined
         );
-
-        if (result.error) {
-          throw result.error;
-        }
-
+        if (result.error) throw result.error;
         if (!result.user) {
-          throw new Error(
-            'Account creation failed. Please try again.'
-          );
+          throw new Error('Account creation failed. Please try again.');
         }
-
         await supabase.auth.signOut({ scope: 'local' });
         clearSupabaseClientStorage({ includeAccountKeys: false });
-
         setEmail(normalizedEmail);
         setReferralCode(normalizedReferralCode);
         setMode('signup-unverified');
@@ -933,9 +769,7 @@ function AuthPage() {
           setErrorMessage('Email and password required');
           return;
         }
-
         const normalizedEmail = email.trim().toLowerCase();
-
         const loggedIn = await finalizeVerifiedSignIn(
           normalizedEmail,
           password,
@@ -944,30 +778,20 @@ function AuthPage() {
               'Please verify your email address to continue.',
           }
         );
-
-        if (!loggedIn) {
-          return;
-        }
-
+        if (!loggedIn) return;
         toast.success('Welcome back!');
-
         navigate({ to: '/dashboard', replace: true });
       }
     } catch (err: any) {
       setPassword('');
-      setErrorMessage(
-        getSafeAuthError(err, 'Authentication failed')
-      );
+      setErrorMessage(getSafeAuthError(err, 'Authentication failed'));
     } finally {
       setBusy(false);
     }
   };
 
-  const handleUnauthSupportSubmit = async (
-    e: React.FormEvent
-  ) => {
+  const handleUnauthSupportSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-
     if (
       !supportEmail ||
       !supportEmail.includes('@') ||
@@ -976,12 +800,9 @@ function AuthPage() {
       toast.error(
         'Please enter a valid email address and describe your issue.'
       );
-
       return;
     }
-
     setSupportSubmitting(true);
-
     try {
       const res = await callPublicEdgeFunction<{
         success: boolean;
@@ -991,19 +812,14 @@ function AuthPage() {
         message: supportMessage.trim(),
         type: mode,
       });
-
       if (!res.success) {
         throw new Error(res.error || 'Failed to submit report');
       }
-
       setSupportMessage('');
       setSupportSubmitted(true);
-
       toast.success('Support report sent successfully!');
     } catch (err: any) {
-      toast.error(
-        getSafeAuthError(err, 'Failed to submit report')
-      );
+      toast.error(getSafeAuthError(err, 'Failed to submit report'));
     } finally {
       setSupportSubmitting(false);
     }
@@ -1014,7 +830,6 @@ function AuthPage() {
       <p className="text-sm font-bold text-foreground">
         Didn't receive it? Check Your Spam folder.
       </p>
-
       <p className="mt-1 text-xs text-muted-foreground">
         Sometimes verification emails are filtered into Spam or Junk.
       </p>
@@ -1054,13 +869,11 @@ function AuthPage() {
           <div className="relative">
             <Logo size={44} withWordmark />
           </div>
-
           <div className="relative z-10 space-y-3 text-primary-foreground">
             <h2 className="text-4xl font-bold leading-tight">
               Vevu Pay — The everyday wallet for bills, airtime, data &amp;
               rewards.
             </h2>
-
             <p className="text-sm text-primary-foreground/85">
               Pay electricity and cable TV bills, buy mobile data and airtime,
               get exam pins, and manage your VevuPay wallet in one place.
@@ -1127,7 +940,6 @@ function AuthPage() {
                       >
                         Sign in
                       </button>
-
                       <button
                         type="button"
                         onClick={() => {
@@ -1161,7 +973,6 @@ function AuthPage() {
                             className="input-field"
                             placeholder="First Name"
                           />
-
                           <input
                             type="text"
                             autoComplete="off"
@@ -1170,7 +981,6 @@ function AuthPage() {
                             className="input-field"
                             placeholder="Middle Name (optional)"
                           />
-
                           <input
                             required
                             type="text"
@@ -1180,7 +990,6 @@ function AuthPage() {
                             className="input-field"
                             placeholder="Last Name"
                           />
-
                           <input
                             type="text"
                             autoComplete="off"
@@ -1208,15 +1017,12 @@ function AuthPage() {
                         <input
                           required
                           type={showPw ? 'text' : 'password'}
-                          autoComplete={
-                            mode === 'signup' ? 'new-password' : 'off'
-                          }
+                          autoComplete={mode === 'signup' ? 'new-password' : 'off'}
                           value={password}
                           onChange={(e) => setPassword(e.target.value)}
                           className="input-field pr-10"
                           placeholder="Password"
                         />
-
                         <button
                           type="button"
                           onClick={() => setShowPw(!showPw)}
@@ -1244,7 +1050,6 @@ function AuthPage() {
                             <LifeBuoy className="h-3.5 w-3.5" />
                             Having trouble signing in?
                           </button>
-
                           <button
                             type="button"
                             onClick={() => {
@@ -1269,12 +1074,9 @@ function AuthPage() {
                               onChange={(e) =>
                                 setAgreedToTerms(e.target.checked)
                               }
-                              style={{
-                                accentColor: 'hsl(var(--primary))',
-                              }}
+                              style={{ accentColor: 'hsl(var(--primary))' }}
                               className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded border-border"
                             />
-
                             <div className="text-xs leading-relaxed text-muted-foreground">
                               I agree to the{' '}
                               <button
@@ -1283,13 +1085,11 @@ function AuthPage() {
                                 className="font-semibold text-primary underline-offset-4 hover:underline"
                               >
                                 Terms &amp; Conditions
-                              </button>
-                              {' '}and{' '}
+                              </button>{' '}
+                              and{' '}
                               <button
                                 type="button"
-                                onClick={() =>
-                                  setLegalSlug('privacy-policy')
-                                }
+                                onClick={() => setLegalSlug('privacy-policy')}
                                 className="font-semibold text-primary underline-offset-4 hover:underline"
                               >
                                 Privacy Policy
@@ -1297,7 +1097,6 @@ function AuthPage() {
                               .
                             </div>
                           </div>
-
                           <div className="pt-1 text-center">
                             <button
                               type="button"
@@ -1364,21 +1163,17 @@ function AuthPage() {
                     <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-amber-500/10 text-amber-500">
                       <ShieldAlert className="h-6 w-6" />
                     </div>
-
                     <p className="text-sm text-muted-foreground">
                       You haven&apos;t verified your account yet. Please verify
                       your email address (<strong>{email}</strong>) to access
                       your wallet and features.
                     </p>
-
                     <button
                       type="button"
                       disabled={busy}
                       onClick={async () => {
                         if (busy) return;
-
                         setBusy(true);
-
                         try {
                           await handleTriggerSignupOTP(
                             email.trim().toLowerCase()
@@ -1402,7 +1197,6 @@ function AuthPage() {
                         'Verify First (Send Code)'
                       )}
                     </button>
-
                     <button
                       type="button"
                       onClick={() => {
@@ -1428,12 +1222,9 @@ function AuthPage() {
                       <strong>{email}</strong>. Enter the code below to activate
                       your VevuPay account.
                     </p>
-
                     <SpamNotice />
-
                     <div className="relative">
                       <Mail className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-
                       <input
                         required
                         type="text"
@@ -1448,7 +1239,6 @@ function AuthPage() {
                         placeholder="000000"
                       />
                     </div>
-
                     <button
                       type="submit"
                       disabled={busy || signupOtp.length !== 6}
@@ -1460,9 +1250,7 @@ function AuthPage() {
                         'Verify Email & Continue'
                       )}
                     </button>
-
                     <ResendButton onClick={handleResendSignupOTP} />
-
                     <button
                       type="button"
                       onClick={() => {
@@ -1489,10 +1277,8 @@ function AuthPage() {
                       Enter your email address and we&apos;ll send you a 6-digit
                       verification code if an account matches.
                     </p>
-
                     <div className="relative">
                       <Mail className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-
                       <input
                         required
                         type="email"
@@ -1503,7 +1289,6 @@ function AuthPage() {
                         placeholder="you@example.com"
                       />
                     </div>
-
                     <button
                       type="submit"
                       disabled={busy}
@@ -1515,7 +1300,6 @@ function AuthPage() {
                         'Send Verification Code'
                       )}
                     </button>
-
                     <button
                       type="button"
                       onClick={() => {
@@ -1540,12 +1324,9 @@ function AuthPage() {
                       If an account matches <strong>{forgotEmail}</strong>, a
                       6-digit code was sent. Enter it below.
                     </p>
-
                     <SpamNotice />
-
                     <div className="relative">
                       <KeyRound className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-
                       <input
                         required
                         type="text"
@@ -1560,7 +1341,6 @@ function AuthPage() {
                         placeholder="000000"
                       />
                     </div>
-
                     <button
                       type="submit"
                       disabled={busy || otpCode.length !== 6}
@@ -1572,9 +1352,7 @@ function AuthPage() {
                         'Verify Code'
                       )}
                     </button>
-
                     <ResendButton onClick={handleResendPasswordOTP} />
-
                     <button
                       type="button"
                       onClick={() => {
@@ -1600,10 +1378,8 @@ function AuthPage() {
                     <p className="text-sm text-muted-foreground">
                       Code verified! Please enter your new password.
                     </p>
-
                     <div className="relative">
                       <Lock className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-
                       <input
                         required
                         type={showNewPw ? 'text' : 'password'}
@@ -1613,7 +1389,6 @@ function AuthPage() {
                         className="input-field pl-10 pr-10"
                         placeholder="New Password"
                       />
-
                       <button
                         type="button"
                         onClick={() => setShowNewPw(!showNewPw)}
@@ -1629,7 +1404,6 @@ function AuthPage() {
                         )}
                       </button>
                     </div>
-
                     <button
                       type="submit"
                       disabled={busy}
@@ -1648,7 +1422,7 @@ function AuthPage() {
           </div>
 
           <p className="mt-8 text-center text-[11px] text-muted-foreground">
-            Developed and owned by{" "}
+            Developed and owned by{' '}
             <span className="font-semibold text-foreground/70">
               Vevu Technologies
             </span>
@@ -1668,7 +1442,6 @@ function AuthPage() {
               <h3 className="text-lg font-bold text-foreground">
                 Report Login / Signup Issue
               </h3>
-
               <button
                 type="button"
                 onClick={() => {
@@ -1687,16 +1460,11 @@ function AuthPage() {
                 <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-green-500/10 text-xl font-bold text-green-500">
                   ✓
                 </div>
-
-                <h4 className="font-bold text-foreground">
-                  Report Received
-                </h4>
-
+                <h4 className="font-bold text-foreground">Report Received</h4>
                 <p className="text-sm text-muted-foreground">
-                  We've received your message and sent a confirmation email
-                  to your inbox. We'll get back to you soon.
+                  We've received your message and sent a confirmation email to
+                  your inbox. We'll get back to you soon.
                 </p>
-
                 <button
                   type="button"
                   onClick={() => {
@@ -1709,15 +1477,11 @@ function AuthPage() {
                 </button>
               </div>
             ) : (
-              <form
-                onSubmit={handleUnauthSupportSubmit}
-                className="space-y-4"
-              >
+              <form onSubmit={handleUnauthSupportSubmit} className="space-y-4">
                 <div>
                   <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-muted-foreground">
                     Your Email Address
                   </label>
-
                   <input
                     type="email"
                     required
@@ -1727,12 +1491,10 @@ function AuthPage() {
                     className="w-full rounded-xl border border-border bg-secondary p-3 text-sm text-foreground outline-none focus:border-primary"
                   />
                 </div>
-
                 <div>
                   <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-muted-foreground">
                     Describe the problem
                   </label>
-
                   <textarea
                     required
                     rows={4}
@@ -1742,7 +1504,6 @@ function AuthPage() {
                     className="w-full resize-none rounded-xl border border-border bg-secondary p-3 text-sm text-foreground outline-none focus:border-primary"
                   />
                 </div>
-
                 <button
                   type="submit"
                   disabled={supportSubmitting}
@@ -1761,10 +1522,7 @@ function AuthPage() {
       )}
 
       {legalSlug && (
-        <LegalModal
-          slug={legalSlug}
-          onClose={() => setLegalSlug(null)}
-        />
+        <LegalModal slug={legalSlug} onClose={() => setLegalSlug(null)} />
       )}
     </div>
   );
