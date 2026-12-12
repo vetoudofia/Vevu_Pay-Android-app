@@ -1452,6 +1452,11 @@ function SecurityPage() {
                         e.target.value.replace(/\D/g, "").slice(0, 6),
                       )
                     }
+                    onPaste={(e) => {
+                      e.preventDefault();
+                      const pasted = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 6);
+                      setPasswordOtpCode(pasted);
+                    }}
                     placeholder="000000"
                     maxLength={6}
                     className="input-field text-center font-mono text-2xl tracking-[0.7em]"
@@ -1703,6 +1708,11 @@ function SecurityPage() {
                       e.target.value.replace(/\D/g, "").slice(0, 6),
                     )
                   }
+                  onPaste={(e) => {
+                    e.preventDefault();
+                    const pasted = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 6);
+                    setPinOtpCode(pasted);
+                  }}
                   className="input-field text-center font-mono text-2xl tracking-[0.7em]"
                   placeholder="000000"
                   required
@@ -1880,18 +1890,27 @@ function SecurityPage() {
                 <p className="text-center text-sm text-muted-foreground">
                   We sent a 6-digit code to your email. Enter it below.
                 </p>
+                
+                {/* FIXED OTP INPUT */}
                 <input
-                  type="tel"
+                  type="text"
                   inputMode="numeric"
                   pattern="[0-9]*"
                   maxLength={6}
                   autoFocus
                   value={bioOtpCode}
                   onChange={(e) => setBioOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  onPaste={(e) => {
+                    e.preventDefault();
+                    const pastedData = e.clipboardData.getData("text");
+                    const cleaned = pastedData.replace(/\D/g, "").slice(0, 6);
+                    setBioOtpCode(cleaned);
+                  }}
                   placeholder="000000"
                   className="input-field text-center font-mono text-2xl tracking-[0.7em]"
                   disabled={bioBusy}
                 />
+
                 {bioError && (
                   <p className="text-xs text-destructive">{bioError}</p>
                 )}
