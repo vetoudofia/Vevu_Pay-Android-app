@@ -11,6 +11,7 @@ import {
   ShieldAlert,
   LifeBuoy,
   X,
+  Fingerprint,
 } from 'lucide-react';
 import { useAuth } from '@/hooks/use-auth';
 import { Logo } from '@/components/Logo';
@@ -20,6 +21,13 @@ import {
   callPublicEdgeFunction,
   clearSupabaseClientStorage,
 } from '@/lib/supabase';
+import {
+  isBiometricAvailable,
+  authenticateWithBiometrics,
+  retrieveBiometricCredential,
+  isBiometricLoginHintEnabled,
+  clearBiometricCredential,
+} from '@/lib/biometrics';
 
 export const Route = createFileRoute('/auth')({
   ssr: false,
@@ -155,6 +163,10 @@ function AuthPage() {
 
   const [resendSeconds, setResendSeconds] = useState(0);
 
+  // BIOMETRIC LOGIN STATES
+  const [biometricReady, setBiometricReady] = useState(false);
+  const [biometricBusy, setBiometricBusy] = useState(false);
+
   // Unauth Support Modal States
   const [showSupportModal, setShowSupportModal] = useState(false);
   const [supportEmail, setSupportEmail] = useState('');
@@ -202,6 +214,21 @@ function AuthPage() {
 
     return () => window.clearInterval(timer);
   }, [resendSeconds > 0]);
+
+  // CHECK BIOMETRIC AVAILABILITY ON MOUNT
+  useEffect(() => {
+    let cancelled = false;
+
+    (async () => {
+      const available = await isBiometricAvailable();
+      if (cancelled) return;
+      setBiometricReady(available && isBiometricLoginHintEnabled());
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const startResendCountdown = () => {
     const seconds = 60;
@@ -770,6 +797,65 @@ function AuthPage() {
     }
   };
 
+  const handleBiometricSignIn = async () => {
+    if (biometricBusy) return;
+    setBiometricBusy(true);
+    setErrorMessage(null);
+
+    try {
+      await authenticateWithBiometrics('Sign in to VevuPay');
+
+      const creds = await retrieveBiometricCredential();
+      if (!creds) {
+        // Stale hint — clean up and ask for password
+        await clearBiometricCredential();
+        setBiometricReady(false);
+        throw new Error(
+          'Biometric credentials are missing. Please sign in with your password.'
+        );
+      }
+
+      const res = await callPublicEdgeFunction<{
+        success: boolean;
+        token_hash?: string;
+        email?: string;
+        error?: string;
+      }>('login-with-biometric', {
+        device_id: creds.deviceId,
+        credential_token: creds.credentialToken,
+      });
+
+      if (!res.success || !res.token_hash) {
+        // Invalid/expired/revoked — clean up
+        if (/expired|disabled|unrecognized|invalid/i.test(res.error || '')) {
+          await clearBiometricCredential();
+          setBiometricReady(false);
+        }
+        throw new Error(res.error || 'Biometric sign-in failed.');
+      }
+
+      const { data: sessionData, error: sessionError } =
+        await supabase.auth.verifyOtp({
+          type: 'magiclink',
+          token_hash: res.token_hash,
+        });
+
+      if (sessionError || !sessionData.user) {
+        throw new Error(
+          sessionError?.message || 'Could not establish session.'
+        );
+      }
+
+      toast.success('Welcome back!');
+      navigate({ to: '/dashboard', replace: true });
+    } catch (err: any) {
+      const msg = String(err?.message || 'Biometric sign-in failed.');
+      if (!/cancel/i.test(msg)) setErrorMessage(msg);
+    } finally {
+      setBiometricBusy(false);
+    }
+  };
+
   const handleSignInOrSignUp = async (e: React.FormEvent) => {
     e.preventDefault();
 
@@ -1225,6 +1311,34 @@ function AuthPage() {
                             <LifeBuoy className="h-3.5 w-3.5" />
                             Having trouble signing up? Contact support
                           </button>
+                        </div>
+                      </>
+                    )}
+
+                    {mode === 'signin' && biometricReady && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={handleBiometricSignIn}
+                          disabled={biometricBusy || busy}
+                          className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl border border-primary/40 bg-primary/10 py-3 font-semibold text-primary transition hover:bg-primary/15 disabled:opacity-50"
+                        >
+                          {biometricBusy ? (
+                            <>
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                              Verifying...
+                            </>
+                          ) : (
+                            <>
+                              <Fingerprint className="h-5 w-5" />
+                              Sign in with Biometrics
+                            </>
+                          )}
+                        </button>
+                        <div className="flex items-center gap-2 py-1 text-xs text-muted-foreground">
+                          <div className="flex-1 border-t border-border" />
+                          <span>or use password</span>
+                          <div className="flex-1 border-t border-border" />
                         </div>
                       </>
                     )}
