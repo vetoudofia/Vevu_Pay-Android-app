@@ -1564,8 +1564,9 @@ function SecurityPage() {
                     </label>
 
                     <input
-                      type="password"
+                      type="tel"
                       inputMode="numeric"
+                      pattern="[0-9]*"
                       maxLength={6}
                       value={currentPin}
                       onChange={(e) =>
@@ -1573,6 +1574,12 @@ function SecurityPage() {
                           e.target.value.replace(/\D/g, "").slice(0, 6),
                         )
                       }
+                      onKeyDown={(e) => {
+                        const allowed = ["Backspace", "Delete", "Tab", "Enter", "ArrowLeft", "ArrowRight", "Home", "End"];
+                        if (allowed.includes(e.key)) return;
+                        if (!/^\d$/.test(e.key)) e.preventDefault();
+                      }}
+                      style={{ WebkitTextSecurity: "disc" } as React.CSSProperties}
                       className="input-field text-center font-mono text-2xl tracking-[0.5em]"
                       placeholder="••••••"
                       required
@@ -1586,8 +1593,9 @@ function SecurityPage() {
                   </label>
 
                   <input
-                    type="password"
+                    type="tel"
                     inputMode="numeric"
+                    pattern="[0-9]*"
                     maxLength={6}
                     value={newPin}
                     onChange={(e) =>
@@ -1595,6 +1603,12 @@ function SecurityPage() {
                         e.target.value.replace(/\D/g, "").slice(0, 6),
                       )
                     }
+                    onKeyDown={(e) => {
+                      const allowed = ["Backspace", "Delete", "Tab", "Enter", "ArrowLeft", "ArrowRight", "Home", "End"];
+                      if (allowed.includes(e.key)) return;
+                      if (!/^\d$/.test(e.key)) e.preventDefault();
+                    }}
+                    style={{ WebkitTextSecurity: "disc" } as React.CSSProperties}
                     className="input-field text-center font-mono text-2xl tracking-[0.5em]"
                     placeholder="••••••"
                     required
@@ -1607,8 +1621,9 @@ function SecurityPage() {
                   </label>
 
                   <input
-                    type="password"
+                    type="tel"
                     inputMode="numeric"
+                    pattern="[0-9]*"
                     maxLength={6}
                     value={confirmPin}
                     onChange={(e) =>
@@ -1616,6 +1631,12 @@ function SecurityPage() {
                         e.target.value.replace(/\D/g, "").slice(0, 6),
                       )
                     }
+                    onKeyDown={(e) => {
+                      const allowed = ["Backspace", "Delete", "Tab", "Enter", "ArrowLeft", "ArrowRight", "Home", "End"];
+                      if (allowed.includes(e.key)) return;
+                      if (!/^\d$/.test(e.key)) e.preventDefault();
+                    }}
+                    style={{ WebkitTextSecurity: "disc" } as React.CSSProperties}
                     className="input-field text-center font-mono text-2xl tracking-[0.5em]"
                     placeholder="••••••"
                     required
