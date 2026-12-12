@@ -23,11 +23,12 @@
     "assets:android": "capacitor-assets generate --android",
     "android:apk:release": "npm run cap:sync:android && cd android && ./gradlew assembleRelease",
     "android:aab:release": "npm run cap:sync:android && cd android && ./gradlew bundleRelease",
-    "android:prepare": "node scripts/prepare-android.mjs"
+    "android:prepare": "node scripts/prepare-android.mjs",
+    "preflight": "npm install && npm run build:mobile && npm run lint"
   },
   "dependencies": {
     "@hookform/resolvers": "^5.2.2",
-    "@paystack/inline-js": "^1.2.3",
+    "@paystack/inline-js": "^2.28.0",
     "@radix-ui/react-accordion": "^1.2.12",
     "@radix-ui/react-alert-dialog": "^1.1.15",
     "@radix-ui/react-aspect-ratio": "^1.1.8",
