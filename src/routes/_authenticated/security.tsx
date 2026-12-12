@@ -22,9 +22,9 @@ import {
   authenticateWithBiometrics,
   storeBiometricCredential,
   clearBiometricCredential,
-  isBiometricLoginHintEnabled,
   getDeviceId,
   getDeviceName,
+  hasStoredBiometricCredential,
 } from "@/lib/biometrics";
 
 export const Route = createFileRoute("/_authenticated/security")({
@@ -314,15 +314,26 @@ function SecurityPage() {
   }, [user?.id, setupPin]);
 
   // CHECK BIOMETRIC AVAILABILITY
-
+  // Authoritative check: ask the Keychain whether a credential is stored.
+  // This survives logout because the credential lives in the Keychain,
+  // not in localStorage that clearSupabaseClientStorage wipes.
   useEffect(() => {
     let cancelled = false;
 
     (async () => {
       const available = await isBiometricAvailable();
       if (cancelled) return;
+
       setBiometricAvailable(available);
-      setBiometricEnabled(available && isBiometricLoginHintEnabled());
+
+      if (!available) {
+        setBiometricEnabled(false);
+        return;
+      }
+
+      const stored = await hasStoredBiometricCredential();
+      if (cancelled) return;
+      setBiometricEnabled(stored);
     })();
 
     return () => {
@@ -871,8 +882,6 @@ function SecurityPage() {
     setLoadingBiometric(true);
 
     try {
-      // Local prompt first — fast feedback. The server still requires
-      // a fresh password re-auth below.
       await authenticateWithBiometrics(
         "Confirm it's you to enable biometric login",
       );
@@ -910,8 +919,8 @@ function SecurityPage() {
     setReauthError(null);
 
     try {
-      // 1. Fresh password re-auth. This produces a new JWT whose
-      //    last_sign_in_at is now, which the edge function checks.
+      // Fresh password re-auth: produces a new JWT with last_sign_in_at = now,
+      // which the register-biometric-login edge function checks (60s window).
       const { error: reauthErr } = await supabase.auth.signInWithPassword({
         email: user.email,
         password: reauthPassword,
@@ -921,7 +930,6 @@ function SecurityPage() {
         throw new Error("Incorrect password. Please try again.");
       }
 
-      // 2. Call the edge function with the fresh session.
       const deviceId = getDeviceId();
       const deviceName = getDeviceName();
 
@@ -1046,8 +1054,6 @@ function SecurityPage() {
             {showChangePassword ? "Cancel" : "Change"}
           </button>
         </div>
-
-        {/* PASSWORD CHANGE / RESET FORM */}
 
         {showChangePassword && (
           <div className="mt-5 space-y-4">
