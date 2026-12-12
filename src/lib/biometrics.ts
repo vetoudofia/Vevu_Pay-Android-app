@@ -1,9 +1,9 @@
 import { Capacitor } from "@capacitor/core";
 import { NativeBiometric } from "capacitor-native-biometric";
 
-const SECURE_SERVER = "vevupay.biometric";
-// Intentionally NOT prefixed with "vevupay_", so
-// clearSupabaseClientStorage({ includeAccountKeys: true }) does not wipe it.
+// CHANGED: different server name so login credential doesn't collide with
+// the ECDSA purchase key stored by device-biometrics.ts
+const SECURE_SERVER = "vevupay.biometric.login";
 const ENABLED_HINT_KEY = "bio_login_hint_v1";
 const DEVICE_ID_KEY = "vevupay_device_id";
 
@@ -107,14 +107,6 @@ export function isBiometricLoginHintEnabled(): boolean {
   return localStorage.getItem(ENABLED_HINT_KEY) === "true";
 }
 
-/**
- * Authoritative check: returns true if a biometric credential is actually
- * retrievable on this device. This is what the UI should use to decide
- * whether to show the biometric sign-in button or the enabled toggle.
- *
- * Unlike isBiometricLoginHintEnabled(), this asks the Keychain directly,
- * so it survives logout, storage clears, and hint-key wipes.
- */
 export async function hasStoredBiometricCredential(): Promise<boolean> {
   const creds = await retrieveBiometricCredential();
   return !!creds;
