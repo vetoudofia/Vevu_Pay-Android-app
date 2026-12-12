@@ -70,6 +70,17 @@ function rawToDer(raw: Uint8Array): Uint8Array {
   return der;
 }
 
+// Check if the key actually exists in the Android/iOS Keychain
+export async function hasTransactionBiometricKey(): Promise<boolean> {
+  try {
+    if (!Capacitor.isNativePlatform()) return false;
+    const creds = await NativeBiometric.getCredentials({ server: ECDSA_SERVER });
+    return !!creds?.password;
+  } catch {
+    return false;
+  }
+}
+
 export async function isTransactionBiometricEnabled(): Promise<boolean> {
   try {
     if (!Capacitor.isNativePlatform()) return false;
@@ -80,13 +91,17 @@ export async function isTransactionBiometricEnabled(): Promise<boolean> {
     });
     const s = res?.settings;
     if (!s) return false;
-    return (
-      s.transaction_biometrics_enabled === true &&
-      s.biometric_device_id === deviceId &&
-      s.device_registered === true &&
-      s.device_has_key === true &&
-      s.device_attestation_verified === true
-    );
+    
+    // Check both server state AND local hardware state
+    const serverEnabled = s.transaction_biometrics_enabled === true &&
+                          s.biometric_device_id === deviceId &&
+                          s.device_registered === true &&
+                          s.device_has_key === true;
+                          
+    if (!serverEnabled) return false;
+    
+    // If server says yes, verify key actually exists on this device
+    return await hasTransactionBiometricKey();
   } catch (err) {
     console.warn("[BIOMETRIC] Settings check failed:", err);
     return false;
@@ -149,13 +164,6 @@ export async function enrollTransactionBiometricKey(currentPassword: string): Pr
     signature: sigB64,
   });
 
-  await NativeBiometric.verifyIdentity({
-    reason: "Enable biometric purchase",
-    title: "VevuPay",
-    subtitle: "Enable biometric purchase",
-    description: "Confirm your identity to enable biometric purchase",
-  });
-
   await NativeBiometric.setCredentials({
     username: deviceId,
     password: privateKeyB64,
@@ -177,7 +185,7 @@ export async function signTransactionMessage(signedMessage: string): Promise<str
 
   const creds = await NativeBiometric.getCredentials({ server: ECDSA_SERVER });
   if (!creds?.password) {
-    throw new Error("No biometric key found on this device.");
+    throw new Error("No biometric key found on this device. Please re-enable biometrics in Security settings.");
   }
 
   const pkcs8 = base64ToBuffer(creds.password);
