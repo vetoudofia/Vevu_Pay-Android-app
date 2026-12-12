@@ -139,6 +139,40 @@ function generateReference(userId: string): string {
   return `vevu_${shortUser}_${ts}_${rand}`;
 }
 
+/**
+ * Detects whether we're running inside your native / WebView app wrapper.
+ * Add your own UA token (e.g. "VevuPayApp") to the regex if your wrapper
+ * injects one, otherwise Capacitor / Cordova / ReactNativeWebView are
+ * detected automatically.
+ */
+function isNativeApp(): boolean {
+  if (typeof window === "undefined") return false;
+  const w = window as unknown as Record<string, unknown>;
+
+  try {
+    const cap = (w as any).Capacitor;
+    if (cap && typeof cap.isNativePlatform === "function" && cap.isNativePlatform()) {
+      return true;
+    }
+  } catch {
+    /* ignore */
+  }
+
+  return Boolean(
+    (w as any).ReactNativeWebView ||
+      (w as any).cordova ||
+      /VevuPayApp|Capacitor|; wv\)/i.test(navigator.userAgent),
+  );
+}
+
+/**
+ * Where to send the user after a successful deposit.
+ * Mobile app → Dashboard ("/").  Web → Transactions list.
+ */
+function depositSuccessDestination(): string {
+  return isNativeApp() ? "/" : "/transactions";
+}
+
 function FundWallet() {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -1471,7 +1505,7 @@ function FundWallet() {
         amount={successAmount}
         onClose={() => {
           setShowDepositSuccess(false);
-          navigate({ to: "/transactions" });
+          navigate({ to: depositSuccessDestination() as any });
         }}
       />
 
