@@ -1,9 +1,10 @@
-// src/lib/biometrics.ts
 import { Capacitor } from "@capacitor/core";
 import { NativeBiometric } from "capacitor-native-biometric";
 
 const SECURE_SERVER = "vevupay.biometric";
-const ENABLED_HINT_KEY = "vevupay_biometric_login_enabled";
+// Intentionally NOT prefixed with "vevupay_", so
+// clearSupabaseClientStorage({ includeAccountKeys: true }) does not wipe it.
+const ENABLED_HINT_KEY = "bio_login_hint_v1";
 const DEVICE_ID_KEY = "vevupay_device_id";
 
 export function getDeviceId(): string {
@@ -59,7 +60,6 @@ export async function storeBiometricCredential(
   credentialToken: string,
 ): Promise<void> {
   if (!Capacitor.isNativePlatform()) {
-    // Web fallback: not secure, but keeps PWA usable. Warns the user elsewhere.
     localStorage.setItem(`vevupay_bio_token_${deviceId}`, credentialToken);
   } else {
     await NativeBiometric.setCredentials({
@@ -105,4 +105,17 @@ export async function clearBiometricCredential(): Promise<void> {
 
 export function isBiometricLoginHintEnabled(): boolean {
   return localStorage.getItem(ENABLED_HINT_KEY) === "true";
+}
+
+/**
+ * Authoritative check: returns true if a biometric credential is actually
+ * retrievable on this device. This is what the UI should use to decide
+ * whether to show the biometric sign-in button or the enabled toggle.
+ *
+ * Unlike isBiometricLoginHintEnabled(), this asks the Keychain directly,
+ * so it survives logout, storage clears, and hint-key wipes.
+ */
+export async function hasStoredBiometricCredential(): Promise<boolean> {
+  const creds = await retrieveBiometricCredential();
+  return !!creds;
 }
