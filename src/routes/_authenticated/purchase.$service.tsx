@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   KeyRound,
   History,
+  Fingerprint,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { callEdgeFunction, supabase } from "@/lib/supabase";
@@ -26,6 +27,14 @@ import { PageHeader } from "@/components/PageHeader";
 import { detectNetworkSlug, detectNetworkName } from "@/lib/network-detector";
 import { SuccessScreen } from "@/components/SuccessScreen";
 import { ErrorPopup } from "@/components/ErrorPopup";
+import {
+  isTransactionBiometricEnabled,
+  createTransactionChallenge,
+  signTransactionMessage,
+  buildCanonicalPurchasePayload,
+  hashCanonicalPayload,
+  getDeviceId,
+} from "@/lib/device-biometrics";
 
 type CouponInfo = {
   code: string;
@@ -271,7 +280,6 @@ function PurchasePage() {
   const verifyRequestId = useRef(0);
   const planRequestId = useRef(0);
 
-  // Idempotency & concurrency guards for purchase submissions
   const submitInFlightRef = useRef(false);
   const attemptReferenceRef = useRef<string | null>(null);
 
@@ -279,7 +287,6 @@ function PurchasePage() {
     attemptReferenceRef.current = null;
   }, [key, providerSlug, planId, selectedCategory, amount, recipient, meterType]);
 
-  // Reset service-specific selection state whenever the route service changes
   useEffect(() => {
     planRequestId.current += 1;
     verifyRequestId.current += 1;
@@ -306,22 +313,14 @@ function PurchasePage() {
     setAirtimeNetworkMenuOpen(false);
   }, [key]);
 
-  // --- PIN SETUP PROMPT & PIN MODAL STATES ---
   const [hasPin, setHasPin] = useState<boolean | null>(null);
   const [checkingPinStatus, setCheckingPinStatus] = useState(false);
+  const [biometricBusy, setBiometricBusy] = useState(false);
   const [pinSetupPromptOpen, setPinSetupPromptOpen] = useState(false);
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [transactionPin, setTransactionPin] = useState("");
   const [pinError, setPinError] = useState<string | null>(null);
   const pinInputRef = useRef<HTMLInputElement>(null);
-
-  // ─── BIOMETRIC CHOICE MODAL STATE (add here if you have one) ───
-  // If you've added a "Choose fingerprint or PIN" modal since this file
-  // was captured, wire its state here. Then add its close call inside
-  // closeAllAuthModals() below. Nothing else needs to change.
-  //
-  // const [biometricChoiceModalOpen, setBiometricChoiceModalOpen] = useState(false);
-  // const [biometricLoading, setBiometricLoading] = useState(false);
 
   const [selectedCoupon, setSelectedCoupon] = useState<string>("");
   const [couponCode, setCouponCode] = useState<string>("");
@@ -334,29 +333,17 @@ function PurchasePage() {
   const [showProviderModal, setShowProviderModal] = useState(false);
   const [airtimeNetworkMenuOpen, setAirtimeNetworkMenuOpen] = useState(false);
 
-  // ─── CLOSE HELPERS ───
-  // Legacy alias — kept so any existing code path that calls it still works.
   const closePinModal = () => {
     setPinModalOpen(false);
     setTransactionPin("");
     setPinError(null);
   };
 
-  // Single source of truth for closing ALL auth-related modals.
-  // Every non-retryable error path calls this so the error popup
-  // is never blocked by a lingering modal.
   const closeAllAuthModals = () => {
-    // PIN entry modal
     setPinModalOpen(false);
     setTransactionPin("");
     setPinError(null);
-
-    // "Set up your PIN" prompt
     setPinSetupPromptOpen(false);
-
-    // ─── If you have a biometric choice modal, uncomment and use: ───
-    // setBiometricChoiceModalOpen(false);
-    // setBiometricLoading(false);
   };
 
   const { data: wallet } = useQuery({
@@ -923,9 +910,89 @@ function PurchasePage() {
   const walletChargePreview = amountAfterCoupon - cashbackUsedPreview;
   const isInsufficient = displayTotal > 0 && walletChargePreview > walletBalance;
 
+  const buildBiometricContextForPurchase = async (): Promise<{
+    grossAmount: number;
+    details: Record<string, unknown>;
+  } | null> => {
+    if (!user || !attemptReferenceRef.current) return null;
+
+    switch (key) {
+      case "airtime": {
+        const det = await callEdgeFunction<any>("purchase", {
+          action: "detect_network",
+          phone: recipient,
+        });
+        return {
+          grossAmount: Number(amount),
+          details: {
+            recipient: det.phone,
+            provider_id: det.network,
+          },
+        };
+      }
+      case "data": {
+        const det = await callEdgeFunction<any>("purchase", {
+          action: "detect_network",
+          phone: recipient,
+        });
+        return {
+          grossAmount: priceData?.final_price ?? 0,
+          details: {
+            recipient: det.phone,
+            provider_id: det.network,
+            plan_id: String(planId),
+            plan_type: selectedCategory || "SME",
+          },
+        };
+      }
+      case "tv": {
+        return {
+          grossAmount: priceData?.final_price ?? 0,
+          details: {
+            provider_id: providerSlug.toLowerCase(),
+            plan_id: String(planId),
+            smartcard: recipient.replace(/\D/g, ""),
+          },
+        };
+      }
+      case "electricity": {
+        return {
+          grossAmount: priceData?.final_price ?? 0,
+          details: {
+            provider_id: providerSlug.toLowerCase(),
+            amount: Number(amount),
+            meter_number: recipient.replace(/\D/g, ""),
+            meter_type: meterType === "prepaid" ? 1 : 2,
+          },
+        };
+      }
+      case "education": {
+        return {
+          grossAmount: educationPrice?.total_amount ?? 0,
+          details: {
+            provider_id: providerSlug.toLowerCase(),
+            quantity: Math.floor(Number(amount)),
+          },
+        };
+      }
+      case "bet": {
+        return {
+          grossAmount: Number(amount),
+          details: {
+            provider_id: providerSlug.toLowerCase(),
+            amount: Number(amount),
+            customer_id: recipient.trim(),
+          },
+        };
+      }
+      default:
+        return null;
+    }
+  };
+
   const submitPurchase = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || submitInFlightRef.current || loading) return;
+    if (!user || submitInFlightRef.current || loading || biometricBusy) return;
     if (loadingPriceData) {
       toast.error("Please wait while we calculate the final price...");
       return;
@@ -957,12 +1024,68 @@ function PurchasePage() {
     if (!attemptReferenceRef.current) {
       attemptReferenceRef.current = createAttemptReference(key);
     }
+
+    // Try biometric first if enabled
+    const biometricEnabled = await isTransactionBiometricEnabled();
+    if (biometricEnabled) {
+      setBiometricBusy(true);
+      try {
+        const ctx = await buildBiometricContextForPurchase();
+        if (!ctx) throw new Error("Could not build biometric context.");
+
+        const canonical = buildCanonicalPurchasePayload({
+          userId: user.id,
+          service: key,
+          reference: attemptReferenceRef.current,
+          grossAmount: ctx.grossAmount,
+          details: ctx.details,
+        });
+        const payloadHash = await hashCanonicalPayload(canonical);
+
+        const challenge = await createTransactionChallenge({
+          reference: attemptReferenceRef.current,
+          payloadHash,
+        });
+
+        const signature = await signTransactionMessage(challenge.signed_message);
+
+        setBiometricBusy(false);
+        setLoading(true);
+
+        try {
+          await executePurchase({
+            device_id: getDeviceId(),
+            challenge_id: challenge.challenge_id,
+            nonce: challenge.nonce,
+            signature,
+            transaction_payload_hash: payloadHash,
+          });
+        } catch (execErr: any) {
+          const cleanMsg = getCleanErrorMessage(execErr);
+          closeAllAuthModals();
+          setApiError(cleanMsg);
+        } finally {
+          setLoading(false);
+        }
+        return;
+      } catch (bioErr: any) {
+        console.warn("[BIOMETRIC] Prep failed, falling back to PIN:", bioErr?.message);
+        setBiometricBusy(false);
+      }
+    }
+
     setTransactionPin("");
     setPinError(null);
     setPinModalOpen(true);
   };
 
-  const executePurchase = async () => {
+  const executePurchase = async (biometricContext?: {
+    device_id: string;
+    challenge_id: string;
+    nonce: string;
+    signature: string;
+    transaction_payload_hash: string;
+  }) => {
     if (submitInFlightRef.current) return;
     submitInFlightRef.current = true;
 
@@ -975,9 +1098,20 @@ function PurchasePage() {
         service: key,
         provider_id: providerSlug,
         reference: attemptReferenceRef.current,
-        pin: transactionPin,
         use_cashback: useCashback && cashbackAvailable,
       };
+
+      if (biometricContext) {
+        payload.pin = "";
+        payload.device_id = biometricContext.device_id;
+        payload.challenge_id = biometricContext.challenge_id;
+        payload.nonce = biometricContext.nonce;
+        payload.signature = biometricContext.signature;
+        payload.transaction_payload_hash = biometricContext.transaction_payload_hash;
+      } else {
+        payload.pin = transactionPin;
+      }
+
       if (activeCouponCode) {
         payload.coupon_code = activeCouponCode;
         if (selectedCoupon) {
@@ -1054,13 +1188,11 @@ function PurchasePage() {
           setPinSetupPromptOpen(true);
           return;
         }
-        // Retryable: keep the PIN modal open so the user can re-enter.
         if (cleanMsg.toLowerCase().includes("pin")) {
           setTransactionPin("");
           setPinError(cleanMsg);
           return;
         }
-        // Everything else: close ALL auth modals so the error popup is visible.
         closeAllAuthModals();
         setApiError(cleanMsg);
       }
@@ -1896,6 +2028,7 @@ function PurchasePage() {
               type="submit"
               disabled={
                 loading ||
+                biometricBusy ||
                 checkingPinStatus ||
                 loadingPriceData ||
                 (previewingCoupon && !!activeCouponCode) ||
@@ -1904,11 +2037,15 @@ function PurchasePage() {
               }
               className="w-full bg-primary hover:bg-primary/90 text-primary-foreground p-3 rounded-xl font-semibold shadow-md disabled:opacity-50 flex items-center justify-center gap-2"
             >
-              {loading ||
-              checkingPinStatus ||
-              loadingPriceData ||
-              (previewingCoupon && !!activeCouponCode) ||
-              (key === "education" && loadingPrice) ? (
+              {biometricBusy ? (
+                <>
+                  <Fingerprint className="h-5 w-5 animate-pulse" /> Authenticating...
+                </>
+              ) : loading ||
+                checkingPinStatus ||
+                loadingPriceData ||
+                (previewingCoupon && !!activeCouponCode) ||
+                (key === "education" && loadingPrice) ? (
                 <>
                   <Loader2 className="h-5 w-5 animate-spin" /> Processing...
                 </>
@@ -1999,13 +2136,19 @@ function PurchasePage() {
                 >
                   <input
                     ref={pinInputRef}
-                    type="text"
+                    type="tel"
                     inputMode="numeric"
+                    pattern="[0-9]*"
                     maxLength={6}
                     value={transactionPin}
                     onChange={(e) => {
                       setPinError(null);
                       setTransactionPin(e.target.value.replace(/\D/g, "").slice(0, 6));
+                    }}
+                    onKeyDown={(e) => {
+                      const allowed = ["Backspace", "Delete", "Tab", "Enter", "ArrowLeft", "ArrowRight", "Home", "End"];
+                      if (allowed.includes(e.key)) return;
+                      if (!/^\d$/.test(e.key)) e.preventDefault();
                     }}
                     className="absolute inset-0 opacity-0 cursor-pointer"
                     autoFocus
