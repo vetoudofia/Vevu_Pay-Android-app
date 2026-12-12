@@ -19,6 +19,7 @@ import {
   KeyRound,
   History,
   Fingerprint,
+  Delete,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { callEdgeFunction, supabase } from "@/lib/supabase";
@@ -311,16 +312,21 @@ function PurchasePage() {
     setStep(1);
     setShowProviderModal(false);
     setAirtimeNetworkMenuOpen(false);
+    setBiometricChoiceOpen(false);
+    setBiometricChoiceAction(null);
   }, [key]);
 
   const [hasPin, setHasPin] = useState<boolean | null>(null);
   const [checkingPinStatus, setCheckingPinStatus] = useState(false);
-  const [biometricBusy, setBiometricBusy] = useState(false);
   const [pinSetupPromptOpen, setPinSetupPromptOpen] = useState(false);
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [transactionPin, setTransactionPin] = useState("");
   const [pinError, setPinError] = useState<string | null>(null);
   const pinInputRef = useRef<HTMLInputElement>(null);
+
+  const [biometricChoiceOpen, setBiometricChoiceOpen] = useState(false);
+  const [biometricChoiceAction, setBiometricChoiceAction] = useState<"fingerprint" | "pin" | null>(null);
+  const [biometricBusy, setBiometricBusy] = useState(false);
 
   const [selectedCoupon, setSelectedCoupon] = useState<string>("");
   const [couponCode, setCouponCode] = useState<string>("");
@@ -344,6 +350,8 @@ function PurchasePage() {
     setTransactionPin("");
     setPinError(null);
     setPinSetupPromptOpen(false);
+    setBiometricChoiceOpen(false);
+    setBiometricChoiceAction(null);
   };
 
   const { data: wallet } = useQuery({
@@ -924,10 +932,7 @@ function PurchasePage() {
         });
         return {
           grossAmount: Number(amount),
-          details: {
-            recipient: det.phone,
-            provider_id: det.network,
-          },
+          details: { recipient: det.phone, provider_id: det.network },
         };
       }
       case "data": {
@@ -945,7 +950,7 @@ function PurchasePage() {
           },
         };
       }
-      case "tv": {
+      case "tv":
         return {
           grossAmount: priceData?.final_price ?? 0,
           details: {
@@ -954,8 +959,7 @@ function PurchasePage() {
             smartcard: recipient.replace(/\D/g, ""),
           },
         };
-      }
-      case "electricity": {
+      case "electricity":
         return {
           grossAmount: priceData?.final_price ?? 0,
           details: {
@@ -965,8 +969,7 @@ function PurchasePage() {
             meter_type: meterType === "prepaid" ? 1 : 2,
           },
         };
-      }
-      case "education": {
+      case "education":
         return {
           grossAmount: educationPrice?.total_amount ?? 0,
           details: {
@@ -974,8 +977,7 @@ function PurchasePage() {
             quantity: Math.floor(Number(amount)),
           },
         };
-      }
-      case "bet": {
+      case "bet":
         return {
           grossAmount: Number(amount),
           details: {
@@ -984,10 +986,40 @@ function PurchasePage() {
             customer_id: recipient.trim(),
           },
         };
-      }
       default:
         return null;
     }
+  };
+
+  const runBiometricAuthorization = async (): Promise<boolean> => {
+    if (!user || !attemptReferenceRef.current) return false;
+    const ctx = await buildBiometricContextForPurchase();
+    if (!ctx) throw new Error("Could not build biometric context.");
+
+    const canonical = buildCanonicalPurchasePayload({
+      userId: user.id,
+      service: key,
+      reference: attemptReferenceRef.current,
+      grossAmount: ctx.grossAmount,
+      details: ctx.details,
+    });
+    const payloadHash = await hashCanonicalPayload(canonical);
+
+    const challenge = await createTransactionChallenge({
+      reference: attemptReferenceRef.current,
+      payloadHash,
+    });
+
+    const signature = await signTransactionMessage(challenge.signed_message);
+
+    await executePurchase({
+      device_id: getDeviceId(),
+      challenge_id: challenge.challenge_id,
+      nonce: challenge.nonce,
+      signature,
+      transaction_payload_hash: payloadHash,
+    });
+    return true;
   };
 
   const submitPurchase = async (e: React.FormEvent) => {
@@ -1025,55 +1057,41 @@ function PurchasePage() {
       attemptReferenceRef.current = createAttemptReference(key);
     }
 
-    // Try biometric first if enabled
     const biometricEnabled = await isTransactionBiometricEnabled();
     if (biometricEnabled) {
-      setBiometricBusy(true);
-      try {
-        const ctx = await buildBiometricContextForPurchase();
-        if (!ctx) throw new Error("Could not build biometric context.");
-
-        const canonical = buildCanonicalPurchasePayload({
-          userId: user.id,
-          service: key,
-          reference: attemptReferenceRef.current,
-          grossAmount: ctx.grossAmount,
-          details: ctx.details,
-        });
-        const payloadHash = await hashCanonicalPayload(canonical);
-
-        const challenge = await createTransactionChallenge({
-          reference: attemptReferenceRef.current,
-          payloadHash,
-        });
-
-        const signature = await signTransactionMessage(challenge.signed_message);
-
-        setBiometricBusy(false);
-        setLoading(true);
-
-        try {
-          await executePurchase({
-            device_id: getDeviceId(),
-            challenge_id: challenge.challenge_id,
-            nonce: challenge.nonce,
-            signature,
-            transaction_payload_hash: payloadHash,
-          });
-        } catch (execErr: any) {
-          const cleanMsg = getCleanErrorMessage(execErr);
-          closeAllAuthModals();
-          setApiError(cleanMsg);
-        } finally {
-          setLoading(false);
-        }
-        return;
-      } catch (bioErr: any) {
-        console.warn("[BIOMETRIC] Prep failed, falling back to PIN:", bioErr?.message);
-        setBiometricBusy(false);
-      }
+      setBiometricChoiceAction(null);
+      setBiometricChoiceOpen(true);
+      return;
     }
 
+    setTransactionPin("");
+    setPinError(null);
+    setPinModalOpen(true);
+  };
+
+  const handleChooseFingerprint = async () => {
+    setBiometricChoiceAction("fingerprint");
+    setBiometricBusy(true);
+    try {
+      await runBiometricAuthorization();
+      setBiometricChoiceOpen(false);
+    } catch (err: any) {
+      console.warn("[BIOMETRIC] Purchase failed, falling back to PIN:", err?.message);
+      // Hide choice modal, open PIN modal so user can complete with PIN
+      setBiometricChoiceOpen(false);
+      setBiometricChoiceAction(null);
+      setTransactionPin("");
+      setPinError(null);
+      setPinModalOpen(true);
+    } finally {
+      setBiometricBusy(false);
+    }
+  };
+
+  const handleChoosePin = () => {
+    setBiometricChoiceAction("pin");
+    setBiometricChoiceOpen(false);
+    setBiometricChoiceAction(null);
     setTransactionPin("");
     setPinError(null);
     setPinModalOpen(true);
@@ -1114,9 +1132,7 @@ function PurchasePage() {
 
       if (activeCouponCode) {
         payload.coupon_code = activeCouponCode;
-        if (selectedCoupon) {
-          payload.coupon_id = selectedCoupon;
-        }
+        if (selectedCoupon) payload.coupon_id = selectedCoupon;
       }
       if (cfg.showPlans) {
         payload.plan_id = String(planId);
@@ -2037,15 +2053,12 @@ function PurchasePage() {
               }
               className="w-full bg-primary hover:bg-primary/90 text-primary-foreground p-3 rounded-xl font-semibold shadow-md disabled:opacity-50 flex items-center justify-center gap-2"
             >
-              {biometricBusy ? (
-                <>
-                  <Fingerprint className="h-5 w-5 animate-pulse" /> Authenticating...
-                </>
-              ) : loading ||
-                checkingPinStatus ||
-                loadingPriceData ||
-                (previewingCoupon && !!activeCouponCode) ||
-                (key === "education" && loadingPrice) ? (
+              {loading ||
+              biometricBusy ||
+              checkingPinStatus ||
+              loadingPriceData ||
+              (previewingCoupon && !!activeCouponCode) ||
+              (key === "education" && loadingPrice) ? (
                 <>
                   <Loader2 className="h-5 w-5 animate-spin" /> Processing...
                 </>
@@ -2063,6 +2076,72 @@ function PurchasePage() {
           </div>
         )}
       </form>
+
+      {/* --- BIOMETRIC CHOICE MODAL --- */}
+      {biometricChoiceOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Choose authorization method"
+          className="fixed inset-0 z-[105] flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4 backdrop-blur-sm animate-in fade-in duration-200"
+          onClick={() => !biometricChoiceAction && setBiometricChoiceOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm bg-card rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col animate-in slide-in-from-bottom-8 duration-300"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="p-6 text-center border-b border-border/50">
+              <div className="mx-auto w-12 h-12 bg-primary/10 rounded-full flex items-center justify-center mb-3">
+                <ShieldAlert className="h-6 w-6 text-primary" />
+              </div>
+              <h3 className="text-xl font-bold text-foreground">Authorize Purchase</h3>
+              <p className="text-sm text-muted-foreground mt-1">
+                Confirm payment of{" "}
+                <span className="font-bold text-foreground">₦{walletChargePreview.toLocaleString()}</span> for{" "}
+                {cfg.label}.
+              </p>
+            </div>
+
+            <div className="p-6 space-y-3">
+              {biometricChoiceAction === null ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleChooseFingerprint}
+                    className="w-full flex items-center justify-center gap-3 rounded-xl border-2 border-primary bg-primary/10 py-4 font-semibold text-primary transition hover:bg-primary/15"
+                  >
+                    <Fingerprint className="h-6 w-6" />
+                    Pay with Fingerprint
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleChoosePin}
+                    className="w-full flex items-center justify-center gap-3 rounded-xl border border-border bg-secondary py-4 font-semibold text-foreground transition hover:bg-secondary/80"
+                  >
+                    <KeyRound className="h-5 w-5" />
+                    Pay with PIN
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setBiometricChoiceOpen(false)}
+                    className="w-full py-3 rounded-xl text-muted-foreground text-sm font-medium hover:text-foreground transition"
+                  >
+                    Cancel
+                  </button>
+                </>
+              ) : biometricChoiceAction === "fingerprint" ? (
+                <div className="flex flex-col items-center justify-center py-6 space-y-3">
+                  <div className="h-14 w-14 rounded-full bg-primary/15 flex items-center justify-center animate-pulse">
+                    <Fingerprint className="h-7 w-7 text-primary" />
+                  </div>
+                  <p className="text-sm font-medium text-foreground">Verifying fingerprint...</p>
+                  <p className="text-xs text-muted-foreground">Confirm with your device biometrics</p>
+                </div>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* --- SET UP YOUR PIN FIRST PROMPT --- */}
       {pinSetupPromptOpen && (
@@ -2103,7 +2182,7 @@ function PurchasePage() {
         </div>
       )}
 
-      {/* --- TRANSACTION PIN MODAL --- */}
+      {/* --- TRANSACTION PIN MODAL (numeric keyboard forced) --- */}
       {pinModalOpen && (
         <div
           role="dialog"
