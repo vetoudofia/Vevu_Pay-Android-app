@@ -12,10 +12,20 @@ import {
   KeyRound,
   Key,
   ShieldAlert,
+  Fingerprint,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/lib/supabase";
 import { callEdgeFunction } from "@/lib/edge-function";
+import {
+  isBiometricAvailable,
+  authenticateWithBiometrics,
+  storeBiometricCredential,
+  clearBiometricCredential,
+  isBiometricLoginHintEnabled,
+  getDeviceId,
+  getDeviceName,
+} from "@/lib/biometrics";
 
 export const Route = createFileRoute("/_authenticated/security")({
   validateSearch: (search: Record<string, unknown>) => ({
@@ -196,6 +206,12 @@ function SecurityPage() {
 
   const [securityLoadError, setSecurityLoadError] = useState("");
 
+  // BIOMETRIC LOGIN STATES
+
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
+  const [biometricEnabled, setBiometricEnabled] = useState(false);
+  const [loadingBiometric, setLoadingBiometric] = useState(false);
+
   // COUNTDOWN TIMERS
 
   useEffect(() => {
@@ -286,6 +302,23 @@ function SecurityPage() {
       cancelled = true;
     };
   }, [user?.id, setupPin]);
+
+  // CHECK BIOMETRIC AVAILABILITY
+
+  useEffect(() => {
+    let cancelled = false;
+
+    (async () => {
+      const available = await isBiometricAvailable();
+      if (cancelled) return;
+      setBiometricAvailable(available);
+      setBiometricEnabled(available && isBiometricLoginHintEnabled());
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // SHARED OTP VERIFICATION STEP (SETS verified_at ON email_otps)
 
@@ -804,6 +837,61 @@ function SecurityPage() {
     setConfirmPin("");
     setPinOtpCode("");
     setPinResendSeconds(0);
+  };
+
+  // BIOMETRIC LOGIN HANDLERS
+
+  const handleEnableBiometricLogin = async () => {
+    if (loadingBiometric) return;
+    setLoadingBiometric(true);
+
+    try {
+      await authenticateWithBiometrics("Enable biometric login for VevuPay");
+
+      const deviceId = getDeviceId();
+      const deviceName = getDeviceName();
+
+      const { data, error } = await supabase.functions.invoke(
+        "register-biometric-login",
+        {
+          body: { action: "register", device_id: deviceId, device_name: deviceName },
+        },
+      );
+
+      if (error || !data?.success || !data?.credential_token) {
+        throw new Error(data?.error || "Could not register this device.");
+      }
+
+      await storeBiometricCredential(deviceId, data.credential_token);
+      setBiometricEnabled(true);
+      toast.success("Biometric login enabled for this device.");
+    } catch (err: any) {
+      const msg = err?.message || "Could not enable biometric login.";
+      if (!/cancel/i.test(msg)) toast.error(msg);
+    } finally {
+      setLoadingBiometric(false);
+    }
+  };
+
+  const handleDisableBiometricLogin = async () => {
+    if (loadingBiometric) return;
+    setLoadingBiometric(true);
+
+    try {
+      const deviceId = getDeviceId();
+
+      await supabase.functions.invoke("register-biometric-login", {
+        body: { action: "disable", device_id: deviceId },
+      });
+
+      await clearBiometricCredential();
+      setBiometricEnabled(false);
+      toast.success("Biometric login disabled for this device.");
+    } catch {
+      toast.error("Could not disable biometric login.");
+    } finally {
+      setLoadingBiometric(false);
+    }
   };
 
   // PAGE UI
@@ -1376,6 +1464,56 @@ function SecurityPage() {
               </form>
             )}
           </div>
+        )}
+      </div>
+
+      {/* BIOMETRIC LOGIN SECTION */}
+
+      <div className="surface mb-4 p-6">
+        <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <Fingerprint className="h-5 w-5 text-primary" />
+
+            <div>
+              <h2 className="text-lg font-semibold">Biometric Login</h2>
+              <p className="text-sm text-muted-foreground">
+                {!biometricAvailable
+                  ? "Not available on this device"
+                  : biometricEnabled
+                    ? "Enabled — sign in with Face ID / fingerprint"
+                    : "Sign in faster without typing your password"}
+              </p>
+            </div>
+          </div>
+
+          {biometricAvailable && (
+            <button
+              type="button"
+              onClick={
+                biometricEnabled
+                  ? handleDisableBiometricLogin
+                  : handleEnableBiometricLogin
+              }
+              disabled={loadingBiometric}
+              className={`rounded-lg px-4 py-2 text-sm font-medium transition disabled:opacity-50 ${
+                biometricEnabled
+                  ? "bg-secondary text-foreground hover:bg-secondary/80"
+                  : "bg-primary text-primary-foreground hover:opacity-90"
+              }`}
+            >
+              {loadingBiometric
+                ? "Please wait..."
+                : biometricEnabled
+                  ? "Disable"
+                  : "Enable"}
+            </button>
+          )}
+        </div>
+
+        {!biometricAvailable && (
+          <p className="mt-3 text-xs text-muted-foreground">
+            Biometric login requires a device with Face ID, Touch ID, or fingerprint support running in the VevuPay mobile app.
+          </p>
         )}
       </div>
     </>
