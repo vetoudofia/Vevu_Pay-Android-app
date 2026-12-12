@@ -7,6 +7,7 @@ import {
   Tv,
   Zap,
   Dice6,
+  Send,
   Plus,
   Eye,
   EyeOff,
@@ -21,6 +22,7 @@ import {
   VolumeX,
   Building2,
   Share2,
+  BarChart3,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { fetchWalletBalance } from "@/lib/user-data";
@@ -427,6 +429,7 @@ function Dashboard() {
   const balance = Number(wallet?.balance ?? 0);
   const cashbackBalance = Number(wallet?.cashback_balance ?? 0);
   const isZeroBalance = !isWalletLoading && wallet !== undefined && balance <= 0;
+  const isTransferDisabled = isWalletLoading || balance <= 0;
 
   // Trigger toast, chime, balance highlight, and "Just Credited" badge when balance increases
   useEffect(() => {
@@ -635,10 +638,28 @@ function Dashboard() {
               <Plus className="h-4 w-4" /> Fund wallet
             </Link>
             <Link
-              to="/savings"
-              className="flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 py-3 text-sm font-bold text-white shadow-lg shadow-emerald-500/20 transition hover:brightness-115"
+              to="/transfer"
+              aria-disabled={isTransferDisabled}
+              tabIndex={isTransferDisabled ? -1 : 0}
+              title={
+                isWalletLoading
+                  ? "Checking wallet balance..."
+                  : balance <= 0
+                    ? "Fund your wallet to send a transfer"
+                    : "Transfer funds"
+              }
+              onClick={(e) => {
+                if (isTransferDisabled) {
+                  e.preventDefault();
+                }
+              }}
+              className={`flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 py-3 text-sm font-bold text-white transition ${
+                isTransferDisabled
+                  ? "pointer-events-none cursor-not-allowed opacity-45 shadow-none"
+                  : "shadow-lg shadow-emerald-500/20 hover:brightness-115"
+              }`}
             >
-              <PiggyBank className="h-4 w-4" /> Savings
+              <Send className="h-4 w-4" /> Transfer
             </Link>
           </div>
           {isZeroBalance && (
@@ -650,7 +671,7 @@ function Dashboard() {
               >
                 Fund your wallet
               </Link>{" "}
-              to start saving or paying bills.
+              to start sending money or paying bills.
             </p>
           )}
         </div>
@@ -715,6 +736,48 @@ function Dashboard() {
           </div>
         </div>
         <div className="rounded-full bg-purple-500/10 p-2 text-purple-400 transition group-hover:bg-purple-500/20">
+          <ChevronRight className="h-4 w-4 transition group-hover:translate-x-0.5" />
+        </div>
+      </Link>
+
+      {/* PROMO BANNER: SAVINGS */}
+      <Link
+        to="/savings"
+        className="group relative flex items-center justify-between overflow-hidden rounded-3xl border border-emerald-500/30 bg-gradient-to-r from-emerald-950/40 via-slate-900 to-slate-950 p-4 shadow-md transition hover:border-emerald-500/60"
+      >
+        <div className="flex items-center gap-3.5">
+          <div className="rounded-2xl border border-emerald-500/20 bg-emerald-500/20 p-3">
+            <PiggyBank className="h-5 w-5 text-emerald-400" />
+          </div>
+          <div>
+            <p className="text-sm font-bold text-white">Save for something</p>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Set a goal, save daily or weekly.
+            </p>
+          </div>
+        </div>
+        <div className="rounded-full bg-emerald-500/10 p-2 text-emerald-400 transition group-hover:bg-emerald-500/20">
+          <ChevronRight className="h-4 w-4 transition group-hover:translate-x-0.5" />
+        </div>
+      </Link>
+
+      {/* SPENDING INSIGHTS BUTTON */}
+      <Link
+        to="/spending-insights"
+        className="group relative flex items-center justify-between overflow-hidden rounded-3xl border border-cyan-500/30 bg-gradient-to-r from-cyan-950/40 via-slate-900 to-slate-950 p-4 shadow-md transition hover:border-cyan-500/60"
+      >
+        <div className="flex items-center gap-3.5">
+          <div className="rounded-2xl border border-cyan-500/20 bg-cyan-500/20 p-3">
+            <BarChart3 className="h-5 w-5 text-cyan-400" />
+          </div>
+          <div>
+            <p className="text-sm font-bold text-white">Spending insights</p>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Track airtime, data, electricity, TV, betting & education spend.
+            </p>
+          </div>
+        </div>
+        <div className="rounded-full bg-cyan-500/10 p-2 text-cyan-400 transition group-hover:bg-cyan-500/20">
           <ChevronRight className="h-4 w-4 transition group-hover:translate-x-0.5" />
         </div>
       </Link>
