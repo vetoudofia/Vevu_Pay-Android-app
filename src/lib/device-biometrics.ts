@@ -70,7 +70,6 @@ function rawToDer(raw: Uint8Array): Uint8Array {
   return der;
 }
 
-// Check if the key actually exists in the Android/iOS Keychain
 export async function hasTransactionBiometricKey(): Promise<boolean> {
   try {
     if (!Capacitor.isNativePlatform()) return false;
@@ -92,7 +91,6 @@ export async function isTransactionBiometricEnabled(): Promise<boolean> {
     const s = res?.settings;
     if (!s) return false;
     
-    // Check both server state AND local hardware state
     const serverEnabled = s.transaction_biometrics_enabled === true &&
                           s.biometric_device_id === deviceId &&
                           s.device_registered === true &&
@@ -100,7 +98,6 @@ export async function isTransactionBiometricEnabled(): Promise<boolean> {
                           
     if (!serverEnabled) return false;
     
-    // If server says yes, verify key actually exists on this device
     return await hasTransactionBiometricKey();
   } catch (err) {
     console.warn("[BIOMETRIC] Settings check failed:", err);
@@ -143,6 +140,11 @@ export async function enrollTransactionBiometricKey(currentPassword: string): Pr
     device_id: deviceId,
     current_password: currentPassword,
   });
+
+  // FIX: Throw the actual backend error (e.g., "Incorrect account password.")
+  if (challengeRes?.error) {
+    throw new Error(challengeRes.error);
+  }
 
   if (!challengeRes?.challenge_id || !challengeRes?.signed_message) {
     throw new Error("Could not obtain enrollment challenge.");
@@ -217,6 +219,7 @@ export async function createTransactionChallenge(params: {
     transaction_reference: params.reference,
     transaction_payload_hash: params.payloadHash,
   });
+  if (res?.error) throw new Error(res.error);
   if (!res?.challenge_id || !res?.nonce || !res?.signed_message) {
     throw new Error("Challenge creation failed.");
   }
