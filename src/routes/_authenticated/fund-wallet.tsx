@@ -3,6 +3,7 @@ import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import PaystackPop from "@paystack/inline-js";
 import {
   Copy,
   Loader2,
@@ -53,6 +54,18 @@ type FundTab = "instant" | "dva" | "verify-bvn";
 const SOUND_STORAGE_KEY = "vevupay_deposit_chime_enabled";
 const CREDITED_BADGE_DURATION_MS = 4000;
 const BALANCE_HIGHLIGHT_DURATION_MS = 1600;
+const PAYMENT_VERIFY_TIMEOUT_MS = 15_000;
+const PAYMENT_VERIFY_INTERVAL_MS = 1_000;
+
+// Pull the Paystack public key from Vite env. Falls back to empty string.
+const PAYSTACK_PUBLIC_KEY = (() => {
+  try {
+    // @ts-expect-error - import.meta.env is Vite-specific
+    return (import.meta?.env?.VITE_PAYSTACK_PUBLIC_KEY as string | undefined) ?? "";
+  } catch {
+    return "";
+  }
+})();
 
 const NGN_FORMATTER = new Intl.NumberFormat("en-NG", {
   style: "currency",
@@ -117,6 +130,13 @@ function playDepositChime() {
   } catch {
     // Ignore autoplay/audio errors
   }
+}
+
+function generateReference(userId: string): string {
+  const shortUser = userId.replace(/-/g, "").slice(0, 8);
+  const ts = Date.now();
+  const rand = Math.random().toString(36).slice(2, 10);
+  return `vevu_${shortUser}_${ts}_${rand}`;
 }
 
 function FundWallet() {
@@ -306,6 +326,56 @@ function FundWallet() {
   const [showDepositSuccess, setShowDepositSuccess] = useState(false);
   const [successAmount, setSuccessAmount] = useState(0);
 
+  // Reusable: poll the transactions table until the webhook confirms the credit,
+  // then show the success screen. Falls back gracefully after timeout.
+  const verifyPaymentReference = useCallback(
+    async (reference: string): Promise<boolean> => {
+      if (!user?.id || !reference) return false;
+
+      const deadline = Date.now() + PAYMENT_VERIFY_TIMEOUT_MS;
+
+      while (Date.now() < deadline) {
+        try {
+          const { data: tx, error } = await supabase
+            .from("transactions")
+            .select("amount, status")
+            .eq("reference", reference)
+            .eq("user_id", user.id)
+            .maybeSingle();
+
+          if (!error && tx) {
+            const normalizedStatus = String(tx.status ?? "").toLowerCase();
+            const confirmedAmount = Number(tx.amount);
+
+            if (
+              (normalizedStatus === "completed" ||
+                normalizedStatus === "success" ||
+                normalizedStatus === "successful") &&
+              Number.isFinite(confirmedAmount) &&
+              confirmedAmount > 0
+            ) {
+              setSuccessAmount(confirmedAmount);
+              setShowDepositSuccess(true);
+              void queryClient.invalidateQueries({ queryKey: ["wallet", user.id] });
+              void queryClient.invalidateQueries({ queryKey: ["recent-tx", user.id] });
+              void queryClient.invalidateQueries({ queryKey: ["transactions", user.id] });
+              return true;
+            }
+          }
+        } catch (err) {
+          console.error("[VERIFY] Polling error:", err);
+        }
+
+        await new Promise((resolve) => setTimeout(resolve, PAYMENT_VERIFY_INTERVAL_MS));
+      }
+
+      return false;
+    },
+    [user?.id, queryClient]
+  );
+
+  // Backwards-compatible: if the URL contains ?reference= or ?trxref=
+  // (e.g. manual navigation, shared link, older redirect flow), verify it.
   useEffect(() => {
     if (!user?.id) return;
 
@@ -318,55 +388,22 @@ function FundWallet() {
 
     let cancelled = false;
 
-    const verifyReference = async () => {
-      try {
-        const { data: tx, error } = await supabase
-          .from("transactions")
-          .select("amount, status")
-          .eq("reference", reference)
-          .eq("user_id", user.id)
-          .maybeSingle();
-
-        if (cancelled) return;
-
-        if (error || !tx) {
-          toast.info(
-            "Confirming your payment status. If you just completed payment, please check your transactions shortly."
-          );
-          return;
-        }
-
-        const normalizedStatus = String(tx.status ?? "").toLowerCase();
-        const confirmedAmount = Number(tx.amount);
-
-        if (
-          (normalizedStatus === "completed" ||
-            normalizedStatus === "success" ||
-            normalizedStatus === "successful") &&
-          Number.isFinite(confirmedAmount) &&
-          confirmedAmount > 0
-        ) {
-          setSuccessAmount(confirmedAmount);
-          setShowDepositSuccess(true);
-          void queryClient.invalidateQueries({ queryKey: ["wallet", user.id] });
-          void queryClient.invalidateQueries({ queryKey: ["recent-tx", user.id] });
-          void queryClient.invalidateQueries({ queryKey: ["transactions", user.id] });
-        } else {
-          toast.info("Your deposit is still pending confirmation.");
-        }
-      } catch {
-        if (!cancelled) {
-          toast.info("Unable to confirm payment status right now. Please check your transactions.");
-        }
+    const run = async () => {
+      const ok = await verifyPaymentReference(reference);
+      if (cancelled) return;
+      if (!ok) {
+        toast.info(
+          "We couldn't confirm this payment yet. Please check your transactions shortly."
+        );
       }
     };
 
-    void verifyReference();
+    void run();
 
     return () => {
       cancelled = true;
     };
-  }, [user?.id, queryClient]);
+  }, [user?.id, verifyPaymentReference]);
 
   const {
     data: profile,
@@ -431,6 +468,20 @@ function FundWallet() {
 
     if (!user) return;
 
+    if (!PAYSTACK_PUBLIC_KEY) {
+      toast.error(
+        "Payment is not configured yet. Please contact support."
+      );
+      return;
+    }
+
+    if (!user.email) {
+      toast.error(
+        "Please add an email to your account before funding."
+      );
+      return;
+    }
+
     const amt = Number(payAmount);
 
     if (!amt || amt < 100) {
@@ -441,26 +492,50 @@ function FundWallet() {
     setPaying(true);
 
     try {
-      const res = await callEdgeFunction<{
-        success: boolean;
-        authorization_url: string;
-      }>("initialize-payment", {
-        amount: amt,
-      });
+      const reference = generateReference(user.id);
 
-      if (res.authorization_url) {
-        window.location.href = res.authorization_url;
-      } else {
-        throw new Error(
-          "No authorization URL returned."
-        );
-      }
+      // Open Paystack's inline popup — stays inside the app, no redirect, no callback URL.
+      const popup = new PaystackPop();
+      popup.newTransaction({
+        key: PAYSTACK_PUBLIC_KEY,
+        email: user.email,
+        amount: Math.round(amt * 100), // kobo
+        reference,
+        metadata: {
+          user_id: user.id,
+          source: "vevupay_instant_pay",
+        },
+        onSuccess: (transaction: any) => {
+          setPaying(false);
+
+          const confirmedReference =
+            transaction?.reference ||
+            transaction?.trxref ||
+            reference;
+
+          console.log("[PAYSTACK] Inline success:", {
+            reference: confirmedReference,
+          });
+
+          void verifyPaymentReference(confirmedReference).then((ok) => {
+            if (!ok) {
+              toast.info(
+                "Payment received. Your wallet will be credited shortly — please check your transactions in a moment."
+              );
+            }
+          });
+        },
+        onCancel: () => {
+          setPaying(false);
+          toast.info("Payment cancelled.");
+        },
+      });
     } catch (err: any) {
-      toast.error(
-        err.message || "Failed to start payment."
-      );
-    } finally {
+      console.error("[PAYSTACK] Inline error:", err);
       setPaying(false);
+      toast.error(
+        err?.message || "Failed to start payment. Please try again."
+      );
     }
   };
 
@@ -1036,7 +1111,7 @@ function FundWallet() {
               {paying ? (
                 <>
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  Redirecting...
+                  Opening secure checkout...
                 </>
               ) : (
                 <>
