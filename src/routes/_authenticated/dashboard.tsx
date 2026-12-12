@@ -7,7 +7,7 @@ import {
   Tv,
   Zap,
   Dice6,
-  Send,
+  ArrowRightLeft,
   Plus,
   Eye,
   EyeOff,
@@ -429,7 +429,6 @@ function Dashboard() {
   const balance = Number(wallet?.balance ?? 0);
   const cashbackBalance = Number(wallet?.cashback_balance ?? 0);
   const isZeroBalance = !isWalletLoading && wallet !== undefined && balance <= 0;
-  const isTransferDisabled = isWalletLoading || balance <= 0;
 
   // Trigger toast, chime, balance highlight, and "Just Credited" badge when balance increases
   useEffect(() => {
@@ -638,28 +637,11 @@ function Dashboard() {
               <Plus className="h-4 w-4" /> Fund wallet
             </Link>
             <Link
-              to="/transfer"
-              aria-disabled={isTransferDisabled}
-              tabIndex={isTransferDisabled ? -1 : 0}
-              title={
-                isWalletLoading
-                  ? "Checking wallet balance..."
-                  : balance <= 0
-                    ? "Fund your wallet to send a transfer"
-                    : "Transfer funds"
-              }
-              onClick={(e) => {
-                if (isTransferDisabled) {
-                  e.preventDefault();
-                }
-              }}
-              className={`flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 py-3 text-sm font-bold text-white transition ${
-                isTransferDisabled
-                  ? "pointer-events-none cursor-not-allowed opacity-45 shadow-none"
-                  : "shadow-lg shadow-emerald-500/20 hover:brightness-115"
-              }`}
+              to="/airtime-to-cash"
+              title="Airtime to Cash"
+              className="flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 py-3 text-sm font-bold text-white shadow-lg shadow-emerald-500/20 transition hover:brightness-115"
             >
-              <Send className="h-4 w-4" /> Transfer
+              <ArrowRightLeft className="h-4 w-4" /> A2C
             </Link>
           </div>
           {isZeroBalance && (
@@ -671,7 +653,7 @@ function Dashboard() {
               >
                 Fund your wallet
               </Link>{" "}
-              to start sending money or paying bills.
+              to start paying bills or converting airtime.
             </p>
           )}
         </div>
