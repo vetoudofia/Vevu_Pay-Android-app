@@ -75,12 +75,35 @@ function createUuid(): string {
   return `a2c_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+async function extractFunctionError(error: unknown): Promise<string> {
+  if (error && typeof error === "object" && "context" in error) {
+    const ctx = (error as { context?: Response }).context;
+    if (ctx && typeof ctx.json === "function") {
+      try {
+        const body = (await ctx.json()) as { message?: string };
+        if (typeof body?.message === "string" && body.message.trim()) {
+          const msg = body.message.trim();
+          if (msg.toLowerCase().includes("taking longer than usual")) {
+            return `${msg} Also verify your 4-digit network Share PIN is correct before retrying.`;
+          }
+          return msg;
+        }
+      } catch {
+        // Fallback to generic error message below
+      }
+    }
+  }
+  return error instanceof Error && error.message
+    ? error.message
+    : "Request failed";
+}
+
 async function invokeA2C<T>(payload: Record<string, unknown>): Promise<T> {
   const { data, error } = await supabase.functions.invoke("airtime-to-cash", {
     body: payload,
   });
   if (error) {
-    throw new Error(error.message || "Request failed");
+    throw new Error(await extractFunctionError(error));
   }
   const parsed = data as { success?: boolean; message?: string; data?: T };
   if (parsed?.success === false) {
@@ -117,7 +140,7 @@ function AirtimeToCashPage() {
       const { data, error } = await supabase.functions.invoke("airtime-to-cash", {
         body: { action: "billers" },
       });
-      if (error) throw new Error(error.message);
+      if (error) throw new Error(await extractFunctionError(error));
       const res = data as { success?: boolean; data?: A2CBiller[] };
       if (!res?.success || !Array.isArray(res.data)) {
         throw new Error("Could not load Airtime to Cash networks");
@@ -221,7 +244,9 @@ function AirtimeToCashPage() {
       const { data, error } = await supabase.functions.invoke("airtime-to-cash", {
         body: payload,
       });
-      if (error) throw new Error(error.message);
+      if (error) {
+        throw new Error(await extractFunctionError(error));
+      }
       const parsed = data as {
         success?: boolean;
         message?: string;
@@ -580,6 +605,16 @@ function AirtimeToCashPage() {
             placeholder="Enter network share PIN"
             className="w-full rounded-2xl border border-slate-800 bg-slate-950 px-4 py-2.5 text-sm text-white outline-none focus:border-cyan-400"
           />
+          <p className="text-[11px] text-cyan-300/90">
+            Note: Enter the PIN you use for {selectedCode} Airtime Share
+            {selectedCode === "MTN" ? " (MTN Share 'N' Sell)" : " (Airtel Share)"}—this is
+            the PIN required here to authorize the airtime transfer.
+          </p>
+          <p className="text-[11px] text-slate-400">
+            {selectedCode === "MTN"
+              ? "4-digit MTN Share 'N' Sell PIN (dial *321# to set or reset it), not your VevuPay PIN."
+              : "4-digit Airtel Share PIN (dial *321# → PIN Management to set or reset it), not your VevuPay PIN."}
+          </p>
         </div>
 
         <div className="flex items-center justify-between rounded-2xl border border-slate-800 bg-slate-950/90 px-4 py-3 text-xs">
