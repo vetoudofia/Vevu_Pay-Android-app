@@ -22,6 +22,40 @@ export const Route = createFileRoute("/_authenticated/airtime-to-cash")({
   component: AirtimeToCashPage,
 });
 
+const MIN_CONVERT_AMOUNT = 500;
+const MAX_CONVERT_AMOUNT = 50000;
+
+const MTN_PREFIXES = new Set([
+  "0702",
+  "0703",
+  "0704",
+  "0706",
+  "0803",
+  "0806",
+  "0810",
+  "0813",
+  "0814",
+  "0816",
+  "0903",
+  "0906",
+  "0913",
+  "0916",
+]);
+
+const AIRTEL_PREFIXES = new Set([
+  "0701",
+  "0708",
+  "0802",
+  "0808",
+  "0812",
+  "0901",
+  "0902",
+  "0904",
+  "0907",
+  "0911",
+  "0912",
+]);
+
 interface A2CBiller {
   id: number;
   name: string;
@@ -75,18 +109,59 @@ function createUuid(): string {
   return `a2c_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function normalizePhoneDigits(raw: string): string {
+  const digits = raw.replace(/\D/g, "");
+  if (digits.length === 11 && digits.startsWith("0")) return digits;
+  if (digits.length === 13 && digits.startsWith("234")) {
+    return `0${digits.slice(3)}`;
+  }
+  if (digits.length === 10) return `0${digits}`;
+  return digits;
+}
+
+function getNetworkPrefixMismatch(
+  rawPhone: string,
+  network: "MTN" | "AIRTEL",
+): string | null {
+  const trimmed = rawPhone.trim();
+  if (!trimmed) return null;
+
+  const normalized = normalizePhoneDigits(trimmed);
+  if (normalized.length < 4) return null;
+
+  const prefix = normalized.slice(0, 4);
+  if (network === "MTN" && AIRTEL_PREFIXES.has(prefix)) {
+    return `Prefix ${prefix} looks like an Airtel number, not MTN. Switch to Airtel or enter an MTN number.`;
+  }
+  if (network === "AIRTEL" && MTN_PREFIXES.has(prefix)) {
+    return `Prefix ${prefix} looks like an MTN number, not Airtel. Switch to MTN or enter an Airtel number.`;
+  }
+
+  if (normalized.length >= 11) {
+    const allowed = network === "MTN" ? MTN_PREFIXES : AIRTEL_PREFIXES;
+    if (!allowed.has(prefix)) {
+      return `Phone number ${normalized} does not match standard ${network} prefixes (${prefix}). Verify the number or network.`;
+    }
+  }
+
+  return null;
+}
+
 async function extractFunctionError(error: unknown): Promise<string> {
   if (error && typeof error === "object" && "context" in error) {
     const ctx = (error as { context?: Response }).context;
-    if (ctx && typeof ctx.json === "function") {
+    if (ctx && typeof ctx.text === "function") {
       try {
-        const body = (await ctx.json()) as { message?: string };
-        if (typeof body?.message === "string" && body.message.trim()) {
-          const msg = body.message.trim();
-          if (msg.toLowerCase().includes("taking longer than usual")) {
-            return `${msg} Also verify your 4-digit network Share PIN is correct before retrying.`;
+        const rawText = await ctx.clone().text();
+        if (rawText) {
+          const body = JSON.parse(rawText) as { message?: string };
+          if (typeof body?.message === "string" && body.message.trim()) {
+            const msg = body.message.trim();
+            if (msg.toLowerCase().includes("taking longer than usual")) {
+              return `${msg} Also verify your 4-digit network Share PIN is correct before retrying.`;
+            }
+            return msg;
           }
-          return msg;
         }
       } catch {
         // Fallback to generic error message below
@@ -155,7 +230,38 @@ function AirtimeToCashPage() {
     [billers, selectedCode],
   );
 
-  // Reset session when network changes
+  const minAllowedAmount = Math.max(
+    MIN_CONVERT_AMOUNT,
+    Number(activeBiller?.min_amount ?? MIN_CONVERT_AMOUNT),
+  );
+  const maxAllowedAmount = Math.min(
+    MAX_CONVERT_AMOUNT,
+    Number(activeBiller?.max_amount ?? MAX_CONVERT_AMOUNT),
+  );
+
+  const phonePrefixError = useMemo(
+    () => getNetworkPrefixMismatch(phone, selectedCode),
+    [phone, selectedCode],
+  );
+
+  const faceAmountNum = Number(amountInput);
+  const amountValidationMessage = useMemo(() => {
+    if (!amountInput.trim()) return null;
+    if (!Number.isFinite(faceAmountNum) || faceAmountNum <= 0) {
+      return "Enter a valid airtime amount.";
+    }
+    if (faceAmountNum < minAllowedAmount) {
+      return `Minimum amount is ${formatNgn(minAllowedAmount)}.`;
+    }
+    if (faceAmountNum > maxAllowedAmount) {
+      return `Maximum amount is ${formatNgn(maxAllowedAmount)}.`;
+    }
+    return null;
+  }, [amountInput, faceAmountNum, minAllowedAmount, maxAllowedAmount]);
+
+  const isAmountValid =
+    amountInput.trim().length > 0 && amountValidationMessage === null;
+
   useEffect(() => {
     setOtpSent(false);
     setOtpCode("");
@@ -296,7 +402,6 @@ function AirtimeToCashPage() {
     onError: (err: Error) => toast.error(err.message),
   });
 
-  const faceAmountNum = Number(amountInput);
   const ratePercent =
     sessionState?.convert_percent ?? activeBiller?.convert_percent ?? 0;
   const estimatedCredit =
@@ -306,7 +411,6 @@ function AirtimeToCashPage() {
 
   return (
     <div className="space-y-6 pb-20">
-      {/* Header */}
       <div className="flex items-center gap-3">
         <Link
           to="/dashboard"
@@ -326,7 +430,6 @@ function AirtimeToCashPage() {
         </div>
       </div>
 
-      {/* Receipt Banner */}
       {receipt && (
         <section
           className={`rounded-3xl border p-5 space-y-2.5 ${
@@ -351,9 +454,13 @@ function AirtimeToCashPage() {
             </span>
           </div>
           <p className="text-xs text-slate-300">
-            Converted <strong className="text-white">{formatNgn(receipt.face_amount)}</strong>{" "}
+            Converted{" "}
+            <strong className="text-white">
+              {formatNgn(receipt.face_amount)}
+            </strong>{" "}
             ({receipt.biller_code} · {receipt.phone}) at{" "}
-            <strong className="text-cyan-300">{receipt.convert_percent}%</strong> →{" "}
+            <strong className="text-cyan-300">{receipt.convert_percent}%</strong>{" "}
+            →{" "}
             <strong className="text-emerald-300">
               {formatNgn(receipt.credit_amount)}
             </strong>
@@ -366,7 +473,6 @@ function AirtimeToCashPage() {
         </section>
       )}
 
-      {/* Step 1: Select Network & Rate */}
       <section className="rounded-3xl border border-slate-800/80 bg-slate-900/70 p-5 space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
@@ -408,12 +514,14 @@ function AirtimeToCashPage() {
                       : "border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700"
                   }`}
                 >
-                  <span className="text-sm font-extrabold">{info?.name || code}</span>
+                  <span className="text-sm font-extrabold">
+                    {info?.name || code}
+                  </span>
                   <span className="mt-0.5 text-[11px] text-slate-400">
                     {isLoadingBillers
                       ? "Loading rate..."
                       : info
-                        ? `${info.convert_percent}% payout · ${formatNgn(info.min_amount)}–${formatNgn(info.max_amount)}`
+                        ? `${info.convert_percent}% payout · ${formatNgn(minAllowedAmount)}–${formatNgn(maxAllowedAmount)}`
                         : "Check availability"}
                   </span>
                 </button>
@@ -422,7 +530,6 @@ function AirtimeToCashPage() {
           </div>
         )}
 
-        {/* Phone Number */}
         <div className="space-y-1.5">
           <label className="text-xs font-semibold text-slate-300">
             {selectedCode} Phone Number
@@ -442,19 +549,34 @@ function AirtimeToCashPage() {
               placeholder={
                 selectedCode === "MTN" ? "e.g. 08031234567" : "e.g. 08021234567"
               }
-              className="w-full rounded-2xl border border-slate-800 bg-slate-950 py-2.5 pl-10 pr-4 text-sm text-white outline-none focus:border-cyan-400"
+              className={`w-full rounded-2xl border bg-slate-950 py-2.5 pl-10 pr-4 text-sm text-white outline-none ${
+                phonePrefixError
+                  ? "border-rose-500/80 focus:border-rose-400"
+                  : "border-slate-800 focus:border-cyan-400"
+              }`}
             />
           </div>
+          {phonePrefixError && (
+            <p
+              role="alert"
+              className="text-[11px] font-medium text-rose-400"
+            >
+              {phonePrefixError}
+            </p>
+          )}
         </div>
 
-        {/* MTN OTP Flow vs Airtel Prepare Flow */}
         {selectedCode === "MTN" ? (
           <div className="space-y-3">
             {!sessionState ? (
               <>
                 <button
                   type="button"
-                  disabled={!phone.trim() || sendOtpMutation.isPending}
+                  disabled={
+                    !phone.trim() ||
+                    Boolean(phonePrefixError) ||
+                    sendOtpMutation.isPending
+                  }
                   onClick={() => sendOtpMutation.mutate()}
                   className="flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-800 py-2.5 text-xs font-bold text-cyan-300 transition hover:bg-slate-700 disabled:opacity-45"
                 >
@@ -476,7 +598,11 @@ function AirtimeToCashPage() {
                     />
                     <button
                       type="button"
-                      disabled={!otpCode.trim() || verifyOtpMutation.isPending}
+                      disabled={
+                        !otpCode.trim() ||
+                        Boolean(phonePrefixError) ||
+                        verifyOtpMutation.isPending
+                      }
                       onClick={() => verifyOtpMutation.mutate()}
                       className="rounded-2xl bg-gradient-to-r from-blue-600 to-cyan-600 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-45"
                     >
@@ -521,7 +647,11 @@ function AirtimeToCashPage() {
             {!sessionState ? (
               <button
                 type="button"
-                disabled={!phone.trim() || prepareAirtelMutation.isPending}
+                disabled={
+                  !phone.trim() ||
+                  Boolean(phonePrefixError) ||
+                  prepareAirtelMutation.isPending
+                }
                 onClick={() => prepareAirtelMutation.mutate()}
                 className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-blue-600 to-cyan-600 py-2.5 text-xs font-bold text-white transition hover:brightness-110 disabled:opacity-45"
               >
@@ -532,8 +662,9 @@ function AirtimeToCashPage() {
               </button>
             ) : (
               <div className="rounded-2xl border border-emerald-500/30 bg-emerald-950/20 px-4 py-3 text-xs text-emerald-200">
-                Airtel session prepared for <strong>{sessionState.phone}</strong>. Enter
-                the transfer OTP sent to your SMS and your Airtel share PIN below.
+                Airtel session prepared for <strong>{sessionState.phone}</strong>.
+                Enter the transfer OTP sent to your SMS and your Airtel share PIN
+                below.
               </div>
             )}
 
@@ -555,7 +686,6 @@ function AirtimeToCashPage() {
         )}
       </section>
 
-      {/* Step 2: Convert Amount & Share PIN */}
       <section className="rounded-3xl border border-slate-800/80 bg-slate-900/70 p-5 space-y-4">
         <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
           2. Convert Airtime
@@ -568,13 +698,30 @@ function AirtimeToCashPage() {
           <input
             type="number"
             inputMode="numeric"
-            min={activeBiller?.min_amount ?? 100}
-            max={activeBiller?.max_amount ?? 50000}
+            min={minAllowedAmount}
+            max={maxAllowedAmount}
             value={amountInput}
             onChange={(e) => setAmountInput(e.target.value)}
             placeholder="e.g. 1000"
-            className="w-full rounded-2xl border border-slate-800 bg-slate-950 px-4 py-2.5 text-sm text-white outline-none focus:border-cyan-400"
+            className={`w-full rounded-2xl border bg-slate-950 px-4 py-2.5 text-sm text-white outline-none ${
+              amountValidationMessage
+                ? "border-rose-500/80 focus:border-rose-400"
+                : "border-slate-800 focus:border-cyan-400"
+            }`}
           />
+          {amountValidationMessage ? (
+            <p
+              role="alert"
+              className="text-[11px] font-medium text-rose-400"
+            >
+              {amountValidationMessage}
+            </p>
+          ) : (
+            <p className="text-[11px] text-slate-400">
+              Allowed range: {formatNgn(minAllowedAmount)} –{" "}
+              {formatNgn(maxAllowedAmount)}
+            </p>
+          )}
         </div>
 
         {selectedCode === "AIRTEL" && (
@@ -607,8 +754,8 @@ function AirtimeToCashPage() {
           />
           <p className="text-[11px] text-cyan-300/90">
             Note: Enter the PIN you use for {selectedCode} Airtime Share
-            {selectedCode === "MTN" ? " (MTN Share 'N' Sell)" : " (Airtel Share)"}—this is
-            the PIN required here to authorize the airtime transfer.
+            {selectedCode === "MTN" ? " (MTN Share 'N' Sell)" : " (Airtel Share)"}
+            —this is the PIN required here to authorize the airtime transfer.
           </p>
           <p className="text-[11px] text-slate-400">
             {selectedCode === "MTN"
@@ -618,9 +765,7 @@ function AirtimeToCashPage() {
         </div>
 
         <div className="flex items-center justify-between rounded-2xl border border-slate-800 bg-slate-950/90 px-4 py-3 text-xs">
-          <span className="text-slate-400">
-            You receive ({ratePercent}%)
-          </span>
+          <span className="text-slate-400">You receive ({ratePercent}%)</span>
           <span className="text-base font-extrabold text-emerald-400">
             {formatNgn(estimatedCredit)}
           </span>
@@ -628,15 +773,16 @@ function AirtimeToCashPage() {
 
         <p className="flex items-start gap-1.5 text-[11px] text-slate-400">
           <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
-          Your wallet is credited only after VendPower confirms the airtime transfer succeeds.
+          Your wallet is credited only after VendPower confirms the airtime
+          transfer succeeds.
         </p>
 
         <button
           type="button"
           disabled={
             !sessionState ||
-            !Number.isFinite(faceAmountNum) ||
-            faceAmountNum <= 0 ||
+            !isAmountValid ||
+            Boolean(phonePrefixError) ||
             !sharePin.trim() ||
             (selectedCode === "AIRTEL" && !otpCode.trim()) ||
             convertMutation.isPending
