@@ -990,37 +990,6 @@ function PurchasePage() {
     }
   };
 
-  const runBiometricAuthorization = async (): Promise<boolean> => {
-    if (!user || !attemptReferenceRef.current) return false;
-    const ctx = await buildBiometricContextForPurchase();
-    if (!ctx) throw new Error("Could not build biometric context.");
-
-    const canonical = buildCanonicalPurchasePayload({
-      userId: user.id,
-      service: key,
-      reference: attemptReferenceRef.current,
-      grossAmount: ctx.grossAmount,
-      details: ctx.details,
-    });
-    const payloadHash = await hashCanonicalPayload(canonical);
-
-    const challenge = await createTransactionChallenge({
-      reference: attemptReferenceRef.current,
-      payloadHash,
-    });
-
-    const signature = await signTransactionMessage(challenge.signed_message);
-
-    await executePurchase({
-      device_id: getDeviceId(),
-      challenge_id: challenge.challenge_id,
-      nonce: challenge.nonce,
-      signature,
-      transaction_payload_hash: payloadHash,
-    });
-    return true;
-  };
-
   const submitPurchase = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || submitInFlightRef.current || loading || biometricBusy) return;
@@ -1071,23 +1040,73 @@ function PurchasePage() {
   const handleChooseFingerprint = async () => {
     setBiometricChoiceAction("fingerprint");
     setBiometricBusy(true);
+    let authCompleted = false;
+
     try {
-      await runBiometricAuthorization();
-      setBiometricChoiceOpen(false);
-    } catch (err: any) {
-      console.warn("[BIOMETRIC] Purchase failed, falling back to PIN:", err?.message);
-      // Reset the reference so the PIN attempt uses a fresh one
-      attemptReferenceRef.current = null;
-      // Hide choice modal, open PIN modal so user can complete with PIN
+      if (!user || !attemptReferenceRef.current) {
+        throw new Error("Could not initialize biometric authorization.");
+      }
+      const ctx = await buildBiometricContextForPurchase();
+      if (!ctx) {
+        throw new Error("Could not build biometric context.");
+      }
+
+      const canonical = buildCanonicalPurchasePayload({
+        userId: user.id,
+        service: key,
+        reference: attemptReferenceRef.current,
+        grossAmount: ctx.grossAmount,
+        details: ctx.details,
+      });
+      const payloadHash = await hashCanonicalPayload(canonical);
+
+      const challenge = await createTransactionChallenge({
+        reference: attemptReferenceRef.current,
+        payloadHash,
+      });
+
+      const signature = await signTransactionMessage(challenge.signed_message);
+
+      // Biometric challenge & signature succeeded; subsequent errors belong to the purchase itself.
+      authCompleted = true;
       setBiometricChoiceOpen(false);
       setBiometricChoiceAction(null);
-      setTransactionPin("");
-      setPinError(null);
-      setPinModalOpen(true);
-      
-      // Show a toast so the user knows why it fell back
-      toast.error(`Biometric failed: ${err?.message || "Please enter your PIN."}`);
+      setLoading(true);
+
+      await executePurchase({
+        device_id: getDeviceId(),
+        challenge_id: challenge.challenge_id,
+        nonce: challenge.nonce,
+        signature,
+        transaction_payload_hash: payloadHash,
+      });
+    } catch (err: any) {
+      const cleanMsg = getCleanErrorMessage(err);
+
+      if (!authCompleted) {
+        // Local biometric prompt/signing or challenge creation failed -> fall back to PIN
+        console.warn("[BIOMETRIC] Authorization failed, falling back to PIN:", cleanMsg);
+        attemptReferenceRef.current = null;
+        setBiometricChoiceOpen(false);
+        setBiometricChoiceAction(null);
+        setTransactionPin("");
+        setPinError(null);
+        setPinModalOpen(true);
+        toast.error(`Biometric failed: ${cleanMsg || "Please enter your PIN."}`);
+        return;
+      }
+
+      // Biometric auth succeeded, but the purchase itself failed -> surface error directly without PIN fallback
+      attemptReferenceRef.current = null;
+      closeAllAuthModals();
+      if (cleanMsg.toLowerCase().includes("set up your pin") || cleanMsg.toLowerCase().includes("no pin")) {
+        setHasPin(false);
+        setPinSetupPromptOpen(true);
+      } else {
+        setApiError(cleanMsg);
+      }
     } finally {
+      setLoading(false);
       setBiometricBusy(false);
     }
   };
@@ -1202,10 +1221,6 @@ function PurchasePage() {
       } else {
         const rawBackendError = resData?.error || resData?.message || "Transaction failed";
         const cleanMsg = getCleanErrorMessage(rawBackendError);
-        
-        if (biometricContext) {
-          throw new Error(cleanMsg);
-        }
 
         if (cleanMsg.toLowerCase().includes("set up your pin") || cleanMsg.toLowerCase().includes("no pin")) {
           attemptReferenceRef.current = null;
@@ -1214,7 +1229,7 @@ function PurchasePage() {
           setPinSetupPromptOpen(true);
           return;
         }
-        if (cleanMsg.toLowerCase().includes("pin")) {
+        if (cleanMsg.toLowerCase().includes("pin") && !biometricContext) {
           setTransactionPin("");
           setPinError(cleanMsg);
           return;
