@@ -1,4 +1,4 @@
-import React, { useEffect, type ReactNode } from "react";
+import React, { useEffect, useRef, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import {
   Outlet,
@@ -6,10 +6,11 @@ import {
   createRootRouteWithContext,
   useRouter,
   useRouterState,
+  useNavigate,
   HeadContent,
   Scripts,
 } from "@tanstack/react-router";
-import { Toaster } from "sonner";
+import { Toaster, toast } from "sonner";
 
 import appCss from "../styles.css?url";
 import { reportLovableError } from "../lib/lovable-error-reporting";
@@ -17,9 +18,11 @@ import { ThemeProvider } from "@/hooks/use-theme";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
 import { TopProgressBar } from "@/components/TopProgressBar";
 import { NetworkStatusGuard } from "@/components/NetworkStatusGuard";
-import { supabase } from "@/lib/supabase";
+import { supabase, clearSupabaseClientStorage } from "@/lib/supabase";
 import { MaintenanceScreen } from "@/components/MaintenanceScreen";
 import { AppReleaseManager } from "@/native/app-release-manager";
+
+const ACTIVE_SESSION_STORAGE_KEY = "vevupay_active_session_id";
 
 interface ErrorBoundaryState {
   hasError: boolean;
@@ -378,6 +381,126 @@ function AppShellOutlet() {
   );
 }
 
+function useSingleDeviceSessionGuard(userId?: string) {
+  const navigate = useNavigate();
+  const kickingOutRef = useRef(false);
+
+  useEffect(() => {
+    if (!userId) {
+      kickingOutRef.current = false;
+      return;
+    }
+
+    kickingOutRef.current = false;
+
+    const kickOutForNewDevice = async () => {
+      if (kickingOutRef.current) return;
+      kickingOutRef.current = true;
+
+      try {
+        localStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
+      } catch {
+        // Ignore storage errors
+      }
+
+      await supabase.auth.signOut({ scope: "local" });
+      clearSupabaseClientStorage({ includeAccountKeys: false });
+
+      toast.error("New device login detected", {
+        description: "Your account was signed in on another device.",
+      });
+
+      navigate({ to: "/auth", replace: true });
+    };
+
+    const checkActiveSession = async () => {
+      let localSessionId: string | null = null;
+      try {
+        localSessionId = localStorage.getItem(ACTIVE_SESSION_STORAGE_KEY);
+      } catch {
+        localSessionId = null;
+      }
+
+      const { data, error } = await supabase
+        .from("profiles")
+        .select("active_session_id")
+        .eq("id", userId)
+        .maybeSingle();
+
+      if (error || !data?.active_session_id) return;
+
+      if (!localSessionId) {
+        try {
+          localStorage.setItem(
+            ACTIVE_SESSION_STORAGE_KEY,
+            data.active_session_id
+          );
+        } catch {
+          // Ignore storage errors
+        }
+        return;
+      }
+
+      if (data.active_session_id !== localSessionId) {
+        await kickOutForNewDevice();
+      }
+    };
+
+    void checkActiveSession();
+
+    const onFocus = () => {
+      void checkActiveSession();
+    };
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        void checkActiveSession();
+      }
+    };
+
+    window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+
+    const channel = supabase
+      .channel(`single-session-${userId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "profiles",
+          filter: `id=eq.${userId}`,
+        },
+        (payload) => {
+          const nextSessionId = (
+            payload.new as { active_session_id?: string | null }
+          )?.active_session_id;
+          let localSessionId: string | null = null;
+          try {
+            localSessionId = localStorage.getItem(ACTIVE_SESSION_STORAGE_KEY);
+          } catch {
+            localSessionId = null;
+          }
+
+          if (
+            nextSessionId &&
+            localSessionId &&
+            nextSessionId !== localSessionId
+          ) {
+            void kickOutForNewDevice();
+          }
+        }
+      )
+      .subscribe();
+
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      void supabase.removeChannel(channel);
+    };
+  }, [userId, navigate]);
+}
+
 // Maintenance mode with verified administrator bypass
 function AppContent() {
   const pathname = useRouterState({
@@ -385,6 +508,7 @@ function AppContent() {
   });
 
   const { user, isLoading: authLoading } = useAuth();
+  useSingleDeviceSessionGuard(user?.id);
 
   // Public informational & legal pages remain accessible during maintenance.
   const isPublicPage =
