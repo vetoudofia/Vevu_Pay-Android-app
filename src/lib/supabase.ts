@@ -1,5 +1,9 @@
 import { createClient, type SupportedStorage } from "@supabase/supabase-js";
 import { SUPABASE_ANON_KEY, SUPABASE_URL } from "@/config/env";
+import {
+  getFriendlyConnectionMessage,
+  isNetworkError,
+} from "@/components/NetworkStatusGuard";
 
 const memoryStorage = new Map<string, string>();
 
@@ -97,6 +101,21 @@ export function clearSupabaseClientStorage(options?: {
   }
 }
 
+export function reportNetworkIssue(err?: unknown): Error {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(
+      new CustomEvent("vevupay:network-issue", { detail: err })
+    );
+  }
+  return new Error(getFriendlyConnectionMessage(err));
+}
+
+export function throwIfNetworkError(err: unknown): void {
+  if (isNetworkError(err)) {
+    throw reportNetworkIssue(err);
+  }
+}
+
 export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   auth: {
     persistSession: true,
@@ -108,6 +127,10 @@ export const supabase = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
 });
 
 export async function getValidAccessToken(): Promise<string> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    throw reportNetworkIssue();
+  }
+
   const nowSeconds = Math.floor(Date.now() / 1000);
   const {
     data: { session },
@@ -126,6 +149,10 @@ export async function getValidAccessToken(): Promise<string> {
 
   if (!refreshError && refreshed.session?.access_token) {
     return refreshed.session.access_token;
+  }
+
+  if (refreshError && isNetworkError(refreshError)) {
+    throw reportNetworkIssue(refreshError);
   }
 
   if (session?.access_token) {
