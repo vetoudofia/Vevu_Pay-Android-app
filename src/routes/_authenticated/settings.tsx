@@ -14,17 +14,185 @@ import {
   Ticket,
   Smartphone,
   ArrowDown,
+  Laptop,
+  Trash2,
+  ShieldCheck,
 } from "lucide-react";
 import { useTheme } from "@/hooks/use-theme";
 import { useAuth } from "@/hooks/use-auth";
 import { toast } from "sonner";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import { supabase } from "@/lib/supabase";
 
 const ANDROID_APK_URL =
   "https://azcrgmirieqpamhabjyh.supabase.co/storage/v1/object/public/app-releases/base.apk";
 
 const WRAPPER_STORAGE_KEY = "vevupay_android_wrapper";
+const DEVICE_ID_STORAGE_KEY = "vevupay_device_id";
+
+interface TrustedDeviceRow {
+  device_id: string;
+  device_label: string | null;
+  verified_at: string;
+  last_used_at: string;
+}
+
+function getCurrentDeviceId(): string {
+  try {
+    return localStorage.getItem(DEVICE_ID_STORAGE_KEY)?.trim() || "";
+  } catch {
+    return "";
+  }
+}
+
+function formatDeviceTimestamp(iso: string): string {
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return "Unknown";
+  return new Intl.DateTimeFormat("en-NG", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(parsed);
+}
+
+function TrustedDevicesSection({ userId }: { userId: string }) {
+  const [devices, setDevices] = useState<TrustedDeviceRow[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
+
+  const currentDeviceId = getCurrentDeviceId();
+
+  const loadDevices = useCallback(async () => {
+    setLoading(true);
+    try {
+      const { data, error } = await supabase
+        .from("trusted_devices")
+        .select("device_id, device_label, verified_at, last_used_at")
+        .eq("user_id", userId)
+        .order("last_used_at", { ascending: false });
+
+      if (error) throw error;
+      setDevices(data ?? []);
+    } catch (err: any) {
+      toast.error(err?.message || "Could not load trusted devices.");
+    } finally {
+      setLoading(false);
+    }
+  }, [userId]);
+
+  useEffect(() => {
+    if (userId) {
+      loadDevices();
+    }
+  }, [userId, loadDevices]);
+
+  const handleRevokeDevice = async (targetDeviceId: string) => {
+    if (revokingId) return;
+    setRevokingId(targetDeviceId);
+
+    try {
+      const { error } = await supabase
+        .from("trusted_devices")
+        .delete()
+        .eq("user_id", userId)
+        .eq("device_id", targetDeviceId);
+
+      if (error) throw error;
+
+      setDevices((prev) =>
+        prev.filter((item) => item.device_id !== targetDeviceId),
+      );
+
+      if (targetDeviceId === currentDeviceId) {
+        toast.info(
+          "Current device removed from trusted devices. Next sign-in from this device will require a new email OTP.",
+        );
+      } else {
+        toast.success("Trusted device revoked.");
+      }
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to revoke device.");
+    } finally {
+      setRevokingId(null);
+    }
+  };
+
+  return (
+    <div className="surface space-y-4 p-4 sm:p-5">
+      <div>
+        <h2 className="flex items-center gap-2 text-base font-bold">
+          <ShieldCheck className="h-5 w-5 text-primary" />
+          Trusted Devices
+        </h2>
+        <p className="mt-1 text-xs text-muted-foreground">
+          Devices verified with a 6-digit email code can sign in without a
+          new-device prompt even when your network IP changes.
+        </p>
+      </div>
+
+      {loading ? (
+        <div className="flex items-center justify-center py-6 text-muted-foreground">
+          <Loader2 className="h-5 w-5 animate-spin" />
+        </div>
+      ) : devices.length === 0 ? (
+        <p className="rounded-xl border border-border bg-secondary/40 p-3.5 text-xs text-muted-foreground">
+          No trusted devices recorded yet.
+        </p>
+      ) : (
+        <ul className="divide-y divide-border rounded-xl border border-border">
+          {devices.map((device) => {
+            const isCurrent =
+              Boolean(currentDeviceId) && device.device_id === currentDeviceId;
+            const label = device.device_label || "Registered Device";
+            const isMobile = /android|ios|mobile|phone/i.test(label);
+            const Icon = isMobile ? Smartphone : Laptop;
+
+            return (
+              <li
+                key={device.device_id}
+                className="flex items-center justify-between gap-3 p-3.5"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Icon className="h-4 w-4 shrink-0 text-muted-foreground" />
+                    <span className="truncate text-sm font-semibold">
+                      {label}
+                    </span>
+                    {isCurrent && (
+                      <span className="rounded-full bg-primary/15 px-2 py-0.5 text-[10px] font-semibold text-primary">
+                        This device
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-1 font-mono text-[11px] text-muted-foreground">
+                    ID: {device.device_id.slice(0, 8)}...
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                    Verified {formatDeviceTimestamp(device.verified_at)} · Last
+                    used {formatDeviceTimestamp(device.last_used_at)}
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => handleRevokeDevice(device.device_id)}
+                  disabled={revokingId === device.device_id}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-1.5 text-xs font-semibold text-destructive transition hover:bg-destructive/20 disabled:opacity-50"
+                >
+                  {revokingId === device.device_id ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-3.5 w-3.5" />
+                  )}
+                  Revoke
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </div>
+  );
+}
 
 function isSafeHttpsUrl(rawUrl: string): boolean {
   try {
@@ -306,6 +474,8 @@ function SettingsPage() {
           <ChevronRight className="h-5 w-5 text-muted-foreground" />
         </button>
 
+        {user && <TrustedDevicesSection userId={user.id} />}
+
         <button
           type="button"
           onClick={toggle}
@@ -465,13 +635,16 @@ function SettingsPage() {
               </div>
             </div>
 
-            <h2 id="logout-dialog-title" className="text-xl font-bold text-center mb-2">
+            <h2
+              id="logout-dialog-title"
+              className="text-xl font-bold text-center mb-2"
+            >
               Log out?
             </h2>
 
             <p className="text-sm text-muted-foreground text-center mb-6">
               Are you sure you want to sign out of your VevuPay account?
-              You'll need to sign in again to access your wallet.
+              You&apos;ll need to sign in again to access your wallet.
             </p>
 
             <div className="flex gap-3">
