@@ -16,6 +16,7 @@ import { reportLovableError } from "../lib/lovable-error-reporting";
 import { ThemeProvider } from "@/hooks/use-theme";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
 import { TopProgressBar } from "@/components/TopProgressBar";
+import { NetworkStatusGuard } from "@/components/NetworkStatusGuard";
 import { supabase } from "@/lib/supabase";
 import { MaintenanceScreen } from "@/components/MaintenanceScreen";
 import { AppReleaseManager } from "@/native/app-release-manager";
@@ -365,6 +366,7 @@ function AppShellOutlet() {
     <>
       <TopProgressBar />
       <Outlet />
+      <NetworkStatusGuard />
 
       <Toaster
         position="top-center"
