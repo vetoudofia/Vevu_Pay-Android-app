@@ -60,10 +60,21 @@ interface LoginRateLimitResponse {
   code?: string;
   error?: string;
   email?: string;
+  activeSessionId?: string;
   session?: {
     access_token: string;
     refresh_token: string;
   };
+}
+
+const ACTIVE_SESSION_STORAGE_KEY = 'vevupay_active_session_id';
+
+function setLocalActiveSessionId(sessionId: string) {
+  try {
+    localStorage.setItem(ACTIVE_SESSION_STORAGE_KEY, sessionId);
+  } catch {
+    // Ignore storage errors.
+  }
 }
 
 function readPendingSignup(): {
@@ -201,10 +212,6 @@ function AuthPage() {
     return () => window.clearInterval(timer);
   }, [resendSeconds > 0]);
 
-  // ── BIOMETRIC LOGIN AVAILABILITY ──
-  // Authoritative check: ask the Keychain whether a credential is stored.
-  // This survives logout because the credential lives in the Keychain,
-  // not in localStorage that clearSupabaseClientStorage wipes.
   useEffect(() => {
     let cancelled = false;
     (async () => {
@@ -354,6 +361,10 @@ function AuthPage() {
     ) {
       throw new Error(res?.error || 'Invalid login credentials.');
     }
+
+    const sessionId = res.activeSessionId || crypto.randomUUID();
+    setLocalActiveSessionId(sessionId);
+
     const { data: sessionData, error: sessionError } =
       await supabase.auth.setSession({
         access_token: res.session.access_token,
@@ -364,6 +375,14 @@ function AuthPage() {
         sessionError?.message || 'Unable to establish your session.'
       );
     }
+
+    if (!res.activeSessionId) {
+      await supabase
+        .from('profiles')
+        .update({ active_session_id: sessionId })
+        .eq('id', sessionData.user.id);
+    }
+
     return { user: sessionData.user };
   };
 
@@ -702,6 +721,12 @@ function AuthPage() {
           sessionError?.message || 'Could not establish session.'
         );
       }
+      const newSessionId = crypto.randomUUID();
+      setLocalActiveSessionId(newSessionId);
+      await supabase
+        .from('profiles')
+        .update({ active_session_id: newSessionId })
+        .eq('id', sessionData.user.id);
       toast.success('Welcome back!');
       navigate({ to: '/dashboard', replace: true });
     } catch (err: any) {
