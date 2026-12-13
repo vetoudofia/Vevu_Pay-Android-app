@@ -51,6 +51,7 @@ type Mode =
   | 'signup'
   | 'signup-unverified'
   | 'signup-otp'
+  | 'new-device-otp'
   | 'forgot-password'
   | 'otp-verify'
   | 'reset-password';
@@ -68,6 +69,10 @@ interface LoginRateLimitResponse {
   };
 }
 
+type SignInAttemptResult =
+  | { status: 'signed_in'; userId: string }
+  | { status: 'new_device_otp'; email: string; deviceId: string };
+
 const ACTIVE_SESSION_STORAGE_KEY = 'vevupay_active_session_id';
 const DEVICE_ID_STORAGE_KEY = 'vevupay_device_id';
 
@@ -83,6 +88,14 @@ function getOrCreateDeviceId(): string {
   } catch {
     return crypto.randomUUID();
   }
+}
+
+function getDeviceLabel(): string | null {
+  if (typeof navigator === 'undefined') return null;
+  const ua = navigator.userAgent || '';
+  if (/android/i.test(ua)) return 'Android Device';
+  if (/iphone|ipad|ipod/i.test(ua)) return 'iOS Device';
+  return navigator.platform || 'Web Browser';
 }
 
 function setLocalActiveSessionId(sessionId: string) {
@@ -167,6 +180,8 @@ function AuthPage() {
   );
 
   const [signupOtp, setSignupOtp] = useState('');
+  const [newDeviceOtp, setNewDeviceOtp] = useState('');
+  const [pendingDeviceId, setPendingDeviceId] = useState('');
 
   const [forgotEmail, setForgotEmail] = useState('');
   const [otpCode, setOtpCode] = useState('');
@@ -195,10 +210,13 @@ function AuthPage() {
   const [supportSubmitting, setSupportSubmitting] = useState(false);
   const [supportSubmitted, setSupportSubmitted] = useState(false);
 
-  const clearSensitiveFields = () => {
-    setPassword('');
+  const clearSensitiveFields = (keepPassword = false) => {
+    if (!keepPassword) {
+      setPassword('');
+    }
     setNewPassword('');
     setSignupOtp('');
+    setNewDeviceOtp('');
     setOtpCode('');
   };
 
@@ -376,10 +394,42 @@ function AuthPage() {
     }
   };
 
+  const triggerNewDeviceOtp = async (
+    targetEmail: string,
+    deviceId: string
+  ) => {
+    const normalizedEmail = targetEmail.trim().toLowerCase();
+    const otpRes = await callPublicEdgeFunction<{
+      success: boolean;
+      error?: string;
+    }>('send-otp', {
+      email: normalizedEmail,
+      purpose: 'new_device_verification',
+      deviceId,
+    });
+
+    if (!otpRes?.success) {
+      throw new Error(
+        otpRes?.error || 'Failed to send new device verification code.'
+      );
+    }
+
+    setEmail(normalizedEmail);
+    setPendingDeviceId(deviceId);
+    setNewDeviceOtp('');
+    setNewDeviceWarning(false);
+    setErrorMessage(null);
+    startResendCountdown();
+    setMode('new-device-otp');
+    toast.info(
+      'New device detected. A 6-digit verification code has been sent to your email.'
+    );
+  };
+
   const signInWithServerRateLimit = async (
     loginEmail: string,
     loginPassword: string
-  ) => {
+  ): Promise<SignInAttemptResult> => {
     const deviceId = getOrCreateDeviceId();
 
     const res = await callPublicEdgeFunction<LoginRateLimitResponse>(
@@ -392,10 +442,15 @@ function AuthPage() {
     );
 
     if (res?.code === 'NEW_DEVICE_VERIFICATION_REQUIRED') {
-      throw new Error(
-        res?.error ||
-          'New device detected. Verify your email code to register this device.'
+      await triggerNewDeviceOtp(
+        (res.email || loginEmail).trim().toLowerCase(),
+        deviceId
       );
+      return {
+        status: 'new_device_otp',
+        email: (res.email || loginEmail).trim().toLowerCase(),
+        deviceId,
+      };
     }
 
     if (
@@ -427,7 +482,7 @@ function AuthPage() {
         .eq('id', sessionData.user.id);
     }
 
-    return { user: sessionData.user };
+    return { status: 'signed_in', userId: sessionData.user.id };
   };
 
   const finalizeVerifiedSignIn = async (
@@ -437,17 +492,22 @@ function AuthPage() {
       onPostVerifySuccess?: (userId: string) => Promise<void> | void;
       fallbackSignInMessage?: string;
     }
-  ): Promise<boolean> => {
-    const loginResult = await signInWithServerRateLimit(
+  ): Promise<'signed_in' | 'new_device_otp' | 'blocked'> => {
+    const attempt = await signInWithServerRateLimit(
       loginEmail,
       loginPassword
     );
-    const signedInUser = loginResult.user;
+
+    if (attempt.status === 'new_device_otp') {
+      return 'new_device_otp';
+    }
+
+    const signedInUserId = attempt.userId;
 
     const { data: profile, error: profileErr } = await supabase
       .from('profiles')
       .select('is_verified, is_frozen')
-      .eq('id', signedInUser.id)
+      .eq('id', signedInUserId)
       .maybeSingle();
 
     if (profile?.is_frozen) {
@@ -459,7 +519,7 @@ function AuthPage() {
       setErrorMessage(
         'This account is currently frozen. Please contact support at vevupaysecurity@gmail.com to unfreeze it.'
       );
-      return false;
+      return 'blocked';
     }
 
     if (profileErr || profile?.is_verified === false) {
@@ -472,14 +532,93 @@ function AuthPage() {
         options?.fallbackSignInMessage ||
           'Please verify your email address to continue.'
       );
-      return false;
+      return 'blocked';
     }
 
     if (options?.onPostVerifySuccess) {
-      await options.onPostVerifySuccess(signedInUser.id);
+      await options.onPostVerifySuccess(signedInUserId);
     }
     clearSensitiveFields();
-    return true;
+    return 'signed_in';
+  };
+
+  const handleVerifyNewDeviceOTP = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (busy) return;
+    setErrorMessage(null);
+
+    if (newDeviceOtp.length !== 6) {
+      setErrorMessage('Enter the complete 6-digit verification code.');
+      return;
+    }
+
+    const deviceToTrust = pendingDeviceId || getOrCreateDeviceId();
+    const normalizedEmail = email.trim().toLowerCase();
+
+    setBusy(true);
+    try {
+      const verification = await callPublicEdgeFunction<{
+        success: boolean;
+        error?: string;
+      }>('verify-otp', {
+        email: normalizedEmail,
+        otpCode: newDeviceOtp.trim(),
+        purpose: 'new_device_verification',
+        deviceId: deviceToTrust,
+        deviceLabel: getDeviceLabel(),
+      });
+
+      if (!verification?.success) {
+        throw new Error(verification?.error || 'Invalid or expired code.');
+      }
+
+      setNewDeviceOtp('');
+      setPendingDeviceId('');
+      setResendSeconds(0);
+
+      if (!password) {
+        setMode('signin');
+        toast.success(
+          'Device verified and trusted! Please sign in with your password.'
+        );
+        return;
+      }
+
+      const outcome = await finalizeVerifiedSignIn(
+        normalizedEmail,
+        password
+      );
+
+      if (outcome === 'signed_in') {
+        toast.success('Device trusted! Welcome to VevuPay.');
+        navigate({ to: '/dashboard', replace: true });
+      }
+    } catch (err: any) {
+      setNewDeviceOtp('');
+      setErrorMessage(
+        getSafeAuthError(err, 'Device verification failed. Please try again.')
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleResendNewDeviceOTP = async () => {
+    if (busy || resendSeconds > 0) return;
+    setErrorMessage(null);
+    setBusy(true);
+    try {
+      await triggerNewDeviceOtp(
+        email.trim().toLowerCase(),
+        pendingDeviceId || getOrCreateDeviceId()
+      );
+    } catch (err: any) {
+      setErrorMessage(
+        getSafeAuthError(err, 'Could not resend device verification code')
+      );
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleTriggerSignupOTP = async (signupEmail: string) => {
@@ -529,6 +668,8 @@ function AuthPage() {
         email: normalizedEmail,
         otpCode: codeToVerify,
         purpose: 'signup_verification',
+        deviceId: getOrCreateDeviceId(),
+        deviceLabel: getDeviceLabel(),
       });
       const alreadyUsedMsg =
         typeof verification?.error === 'string' &&
@@ -542,7 +683,7 @@ function AuthPage() {
       setResendSeconds(0);
       if (password) {
         try {
-          const loggedIn = await finalizeVerifiedSignIn(
+          const outcome = await finalizeVerifiedSignIn(
             normalizedEmail,
             password,
             {
@@ -551,7 +692,7 @@ function AuthPage() {
               },
             }
           );
-          if (loggedIn) {
+          if (outcome === 'signed_in') {
             toast.success('Email verified! Your VevuPay account is ready.');
             navigate({ to: '/dashboard', replace: true });
           }
@@ -844,7 +985,7 @@ function AuthPage() {
           return;
         }
         const normalizedEmail = email.trim().toLowerCase();
-        const loggedIn = await finalizeVerifiedSignIn(
+        const outcome = await finalizeVerifiedSignIn(
           normalizedEmail,
           password,
           {
@@ -852,7 +993,7 @@ function AuthPage() {
               'Please verify your email address to continue.',
           }
         );
-        if (!loggedIn) return;
+        if (outcome !== 'signed_in') return;
         toast.success('Welcome back!');
         navigate({ to: '/dashboard', replace: true });
       }
@@ -972,11 +1113,13 @@ function AuthPage() {
                         ? 'Account Not Verified'
                         : mode === 'signup-otp'
                           ? 'Verify your email'
-                          : mode === 'forgot-password'
-                            ? 'Reset Password'
-                            : mode === 'otp-verify'
-                              ? 'Verify your email'
-                              : 'Create new password'}
+                          : mode === 'new-device-otp'
+                            ? 'Verify new device'
+                            : mode === 'forgot-password'
+                              ? 'Reset Password'
+                              : mode === 'otp-verify'
+                                ? 'Verify your email'
+                                : 'Create new password'}
                 </h1>
 
                 {(mode === 'signin' || mode === 'signup') && (
@@ -1273,6 +1416,62 @@ function AuthPage() {
                       </button>
                     </form>
                   </>
+                )}
+
+                {mode === 'new-device-otp' && (
+                  <form
+                    onSubmit={handleVerifyNewDeviceOTP}
+                    autoComplete="off"
+                    className="mt-5 space-y-4"
+                  >
+                    <p className="text-sm text-muted-foreground">
+                      We sent a 6-digit verification code to{' '}
+                      <strong>{email}</strong> because this device hasn&apos;t
+                      been registered yet. Once verified, you won&apos;t need to
+                      verify this device again even if your network or IP changes.
+                    </p>
+                    <SpamNotice />
+                    <div className="relative">
+                      <KeyRound className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                      <input
+                        required
+                        type="text"
+                        inputMode="numeric"
+                        autoComplete="one-time-code"
+                        maxLength={6}
+                        value={newDeviceOtp}
+                        onChange={(e) =>
+                          setNewDeviceOtp(e.target.value.replace(/\D/g, ''))
+                        }
+                        className="input-field pl-10 text-center text-lg tracking-widest"
+                        placeholder="000000"
+                      />
+                    </div>
+                    <button
+                      type="submit"
+                      disabled={busy || newDeviceOtp.length !== 6}
+                      className="btn-primary w-full py-3 disabled:opacity-50"
+                    >
+                      {busy ? (
+                        <Loader2 className="mx-auto h-4 w-4 animate-spin" />
+                      ) : (
+                        'Trust Device & Sign In'
+                      )}
+                    </button>
+                    <ResendButton onClick={handleResendNewDeviceOTP} />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMode('signin');
+                        setNewDeviceOtp('');
+                        setPendingDeviceId('');
+                        setErrorMessage(null);
+                      }}
+                      className="w-full text-sm text-muted-foreground hover:text-foreground"
+                    >
+                      Back to Sign In
+                    </button>
+                  </form>
                 )}
 
                 {mode === 'signup-unverified' && (
@@ -1610,39 +1809,4 @@ function AuthPage() {
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                    Describe the problem
-                  </label>
-                  <textarea
-                    required
-                    rows={4}
-                    value={supportMessage}
-                    onChange={(e) => setSupportMessage(e.target.value)}
-                    placeholder="What error are you experiencing?"
-                    className="w-full resize-none rounded-xl border border-border bg-secondary p-3 text-sm text-foreground outline-none focus:border-primary"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={supportSubmitting}
-                  className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary py-3 font-bold text-primary-foreground shadow-md transition hover:bg-primary/90 disabled:opacity-50"
-                >
-                  {supportSubmitting ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    'Submit Report'
-                  )}
-                </button>
-              </form>
-            )}
-          </div>
-        </div>
-      )}
-
-      {legalSlug && (
-        <LegalModal slug={legalSlug} onClose={() => setLegalSlug(null)} />
-      )}
-    </div>
-  );
-}
-
-export default AuthPage;
+                    Describe
