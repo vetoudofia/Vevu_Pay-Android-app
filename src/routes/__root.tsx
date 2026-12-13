@@ -397,7 +397,10 @@ function useSingleDeviceSessionGuard(userId?: string) {
       if (kickingOutRef.current) return;
       kickingOutRef.current = true;
 
+      let currentEmail = "";
       try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        currentEmail = sessionData.session?.user?.email || "";
         localStorage.removeItem(ACTIVE_SESSION_STORAGE_KEY);
       } catch {
         // Ignore storage errors
@@ -407,10 +410,18 @@ function useSingleDeviceSessionGuard(userId?: string) {
       clearSupabaseClientStorage({ includeAccountKeys: false });
 
       toast.error("New device login detected", {
-        description: "Your account was signed in on another device.",
+        description:
+          "Someone signed into your account on another device. Reset your password if this wasn't you.",
       });
 
-      navigate({ to: "/auth", replace: true });
+      navigate({
+        to: "/auth",
+        search: {
+          reason: "new-device",
+          ...(currentEmail ? { email: currentEmail } : {}),
+        },
+        replace: true,
+      });
     };
 
     const checkActiveSession = async () => {
