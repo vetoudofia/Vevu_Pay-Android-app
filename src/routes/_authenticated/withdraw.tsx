@@ -6,6 +6,7 @@ import {
   Plus,
   Search,
   ShieldCheck,
+  ShieldAlert,
   Wallet,
   ArrowUpRight,
   Lock,
@@ -98,6 +99,11 @@ function WithdrawPage() {
   const [walletBalance, setWalletBalance] = useState<number>(0);
   const [loadingBalance, setLoadingBalance] = useState(true);
 
+  const [lockedAccountName, setLockedAccountName] = useState<string | null>(
+    null,
+  );
+  const [loadingProfileLock, setLoadingProfileLock] = useState(true);
+
   const [beneficiaries, setBeneficiaries] = useState<BeneficiaryRow[]>([]);
   const [loadingBeneficiaries, setLoadingBeneficiaries] = useState(true);
   const [selectedBeneficiaryId, setSelectedBeneficiaryId] = useState<string>("");
@@ -111,7 +117,9 @@ function WithdrawPage() {
   const [accountNumber, setAccountNumber] = useState("");
   const [resolvingAccount, setResolvingAccount] = useState(false);
   const [savingBeneficiary, setSavingBeneficiary] = useState(false);
+  const [acknowledgedNameLock, setAcknowledgedNameLock] = useState(false);
   const [resolvedPreview, setResolvedPreview] = useState<{
+    isFirstTimeLock: boolean;
     bankCode: string;
     bankName: string;
     accountNumber: string;
@@ -158,6 +166,30 @@ function WithdrawPage() {
       (b) => b.name.toLowerCase().includes(q) || b.code.toLowerCase().includes(q),
     );
   }, [banks, bankSearch]);
+
+  const loadLockedProfileName = useCallback(async () => {
+    if (!user) return;
+    setLoadingProfileLock(true);
+    try {
+      const { data, error } = await supabase
+        .from("profiles")
+        .select("verified_withdrawal_account_name")
+        .eq("id", user.id)
+        .maybeSingle();
+
+      if (error) throw error;
+      const locked =
+        typeof data?.verified_withdrawal_account_name === "string" &&
+        data.verified_withdrawal_account_name.trim()
+          ? data.verified_withdrawal_account_name.trim()
+          : null;
+      setLockedAccountName(locked);
+    } catch (err: any) {
+      console.error("Failed to load withdrawal name lock:", err?.message);
+    } finally {
+      setLoadingProfileLock(false);
+    }
+  }, [user]);
 
   const loadWalletBalance = useCallback(async () => {
     if (!user) return;
@@ -237,7 +269,7 @@ function WithdrawPage() {
     setLoadingBanks(true);
     try {
       const res = await fetch(
-        "https://api.paystack.co/bank?currency=NGN&perPage=100", //
+        "https://api.paystack.co/bank?currency=NGN&perPage=100",
       );
       const json = await res.json();
       if (!res.ok || !Array.isArray(json?.data)) {
@@ -267,10 +299,17 @@ function WithdrawPage() {
 
   useEffect(() => {
     if (!user) return;
+    loadLockedProfileName();
     loadWalletBalance();
     loadBeneficiaries();
     loadWithdrawalHistory();
-  }, [user, loadWalletBalance, loadBeneficiaries, loadWithdrawalHistory]);
+  }, [
+    user,
+    loadLockedProfileName,
+    loadWalletBalance,
+    loadBeneficiaries,
+    loadWithdrawalHistory,
+  ]);
 
   useEffect(() => {
     if (showAddAccount) {
@@ -282,6 +321,7 @@ function WithdrawPage() {
     e.preventDefault();
     setAccountError(null);
     setResolvedPreview(null);
+    setAcknowledgedNameLock(false);
 
     const bankObj = banks.find((b) => b.code === selectedBankCode);
     const cleanAccount = accountNumber.replace(/\D/g, "").trim();
@@ -318,6 +358,7 @@ function WithdrawPage() {
       }
 
       setResolvedPreview({
+        isFirstTimeLock: Boolean(data.isFirstTimeLock),
         bankCode: bankObj.code,
         bankName: bankObj.name,
         accountNumber: cleanAccount,
@@ -332,6 +373,13 @@ function WithdrawPage() {
 
   const handleConfirmAndSaveBeneficiary = async () => {
     if (!resolvedPreview || savingBeneficiary) return;
+    if (resolvedPreview.isFirstTimeLock && !acknowledgedNameLock) {
+      setAccountError(
+        "Please tick the confirmation box to lock this account name as your permanent withdrawal identity.",
+      );
+      return;
+    }
+
     setAccountError(null);
     setSavingBeneficiary(true);
 
@@ -344,6 +392,9 @@ function WithdrawPage() {
             bankCode: resolvedPreview.bankCode,
             bankName: resolvedPreview.bankName,
             accountNumber: resolvedPreview.accountNumber,
+            acknowledgedNameLock: resolvedPreview.isFirstTimeLock
+              ? acknowledgedNameLock
+              : true,
           },
         },
       );
@@ -356,10 +407,19 @@ function WithdrawPage() {
         );
       }
 
-      toast.success("Bank account verified and saved!");
+      if (data.lockedAccountName) {
+        setLockedAccountName(String(data.lockedAccountName));
+      }
+
+      toast.success(
+        resolvedPreview.isFirstTimeLock
+          ? `Withdrawal identity locked to ${resolvedPreview.accountName}!`
+          : "Bank account verified and saved!",
+      );
       await loadBeneficiaries();
       setSelectedBeneficiaryId(data.beneficiary.id);
       setResolvedPreview(null);
+      setAcknowledgedNameLock(false);
       setAccountNumber("");
       setSelectedBankCode("");
       setShowAddAccount(false);
@@ -478,8 +538,8 @@ function WithdrawPage() {
         <div>
           <h1 className="text-2xl font-bold">Withdraw Funds</h1>
           <p className="text-xs text-muted-foreground">
-            Withdrawals are restricted to bank accounts matching your verified
-            profile name.
+            Send funds from your VevuPay wallet directly to your verified bank
+            account.
           </p>
         </div>
 
@@ -496,6 +556,56 @@ function WithdrawPage() {
         </button>
       </div>
 
+      {/* UNMISSABLE FIRST-TIME WITHDRAWAL POLICY BANNER */}
+      {!loadingProfileLock && !lockedAccountName && (
+        <div
+          role="region"
+          aria-label="Important first-time withdrawal rule"
+          className="rounded-2xl border-2 border-amber-500 bg-amber-500/15 p-4 shadow-md"
+        >
+          <div className="flex items-start gap-3">
+            <div className="rounded-xl bg-amber-500 p-2 text-slate-950 shrink-0">
+              <ShieldAlert className="h-5 w-5" />
+            </div>
+            <div className="space-y-1.5">
+              <p className="text-sm font-extrabold uppercase tracking-wide text-amber-300">
+                Important — Read Before Your First Withdrawal
+              </p>
+              <p className="text-xs leading-relaxed text-foreground">
+                The <strong>Account Name</strong> on the first bank account you
+                verify will be permanently saved as your{" "}
+                <strong>Verified Withdrawal Identity</strong> on VevuPay.
+              </p>
+              <p className="text-xs leading-relaxed text-foreground">
+                Every future withdrawal—and any new bank account you add later—
+                <strong>must belong to that exact same Account Name</strong>.
+                Use a bank account registered in your own real name.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* LOCKED VERIFIED WITHDRAWAL IDENTITY BADGE (ONCE SET) */}
+      {!loadingProfileLock && lockedAccountName && (
+        <div className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 p-3.5">
+          <div className="flex items-center gap-3">
+            <ShieldCheck className="h-5 w-5 shrink-0 text-emerald-400" />
+            <div className="min-w-0 flex-1 text-xs">
+              <p className="font-semibold text-emerald-300">
+                Locked Verified Withdrawal Name
+              </p>
+              <p className="truncate text-sm font-bold text-foreground">
+                {lockedAccountName}
+              </p>
+              <p className="text-[11px] text-muted-foreground">
+                All withdrawal accounts must match this verified account name.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Wallet Balance Banner */}
       <div className="surface flex items-center justify-between p-4">
         <div className="flex items-center gap-3">
@@ -503,7 +613,9 @@ function WithdrawPage() {
             <Wallet className="h-5 w-5" />
           </div>
           <div>
-            <p className="text-xs text-muted-foreground">Available Wallet Balance</p>
+            <p className="text-xs text-muted-foreground">
+              Available Wallet Balance
+            </p>
             <p className="text-xl font-bold">
               {loadingBalance ? "..." : formatNgn(walletBalance)}
             </p>
@@ -525,18 +637,21 @@ function WithdrawPage() {
             <Building2 className="h-4 w-4 text-primary" />
             Destination Bank Account
           </h2>
-          <button
-            type="button"
-            onClick={() => {
-              setAccountError(null);
-              setResolvedPreview(null);
-              setShowAddAccount((prev) => !prev);
-            }}
-            className="inline-flex items-center gap-1 rounded-lg bg-primary/10 px-2.5 py-1.5 text-xs font-semibold text-primary hover:bg-primary/20 transition"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            {showAddAccount ? "Use Saved Account" : "Add Bank Account"}
-          </button>
+          {beneficiaries.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                setAccountError(null);
+                setResolvedPreview(null);
+                setAcknowledgedNameLock(false);
+                setShowAddAccount((prev) => !prev);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg bg-primary/10 px-2.5 py-1.5 text-xs font-semibold text-primary hover:bg-primary/20 transition"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              {showAddAccount ? "Use Saved Account" : "Add Another Bank"}
+            </button>
+          )}
         </div>
 
         {!showAddAccount && (
@@ -547,8 +662,8 @@ function WithdrawPage() {
               </div>
             ) : beneficiaries.length === 0 ? (
               <p className="rounded-xl border border-border bg-secondary/40 p-3.5 text-xs text-muted-foreground">
-                No verified bank accounts yet. Click &ldquo;Add Bank Account&rdquo;
-                to verify and save yours.
+                No verified bank accounts yet. Add your personal bank account
+                below to get started.
               </p>
             ) : (
               <div className="space-y-2.5">
@@ -608,6 +723,7 @@ function WithdrawPage() {
                   onChange={(e) => {
                     setSelectedBankCode(e.target.value);
                     setResolvedPreview(null);
+                    setAcknowledgedNameLock(false);
                   }}
                   disabled={loadingBanks}
                   className="input-field text-sm"
@@ -635,6 +751,7 @@ function WithdrawPage() {
                   onChange={(e) => {
                     setAccountNumber(e.target.value.replace(/\D/g, ""));
                     setResolvedPreview(null);
+                    setAcknowledgedNameLock(false);
                   }}
                   placeholder="0123456789"
                   className="input-field font-mono text-sm tracking-wider"
@@ -671,12 +788,12 @@ function WithdrawPage() {
             )}
 
             {resolvedPreview && (
-              <div className="space-y-3 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5">
+              <div className="space-y-3.5 rounded-xl border-2 border-emerald-500/50 bg-emerald-500/10 p-4">
                 <div>
                   <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
-                    Resolved Account Name
+                    Paystack Verified Account Name
                   </p>
-                  <p className="mt-0.5 text-sm font-bold">
+                  <p className="mt-0.5 text-base font-extrabold text-foreground">
                     {resolvedPreview.accountName}
                   </p>
                   <p className="text-xs text-muted-foreground">
@@ -687,17 +804,53 @@ function WithdrawPage() {
                   </p>
                 </div>
 
+                {resolvedPreview.isFirstTimeLock && (
+                  <div className="space-y-2.5 rounded-xl border border-amber-500/60 bg-amber-500/15 p-3">
+                    <p className="text-xs font-bold text-amber-300">
+                      Permanent Withdrawal Name Lock Notice
+                    </p>
+                    <p className="text-xs leading-relaxed text-foreground">
+                      Confirming this account permanently locks{" "}
+                      <strong>{resolvedPreview.accountName}</strong> as your
+                      verified withdrawal name. All future withdrawals and new
+                      beneficiaries must match this exact name.
+                    </p>
+                    <label className="flex cursor-pointer items-start gap-2.5 pt-1 text-xs font-medium text-foreground">
+                      <input
+                        type="checkbox"
+                        checked={acknowledgedNameLock}
+                        onChange={(e) =>
+                          setAcknowledgedNameLock(e.target.checked)
+                        }
+                        style={{ accentColor: "hsl(var(--primary))" }}
+                        className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded"
+                      />
+                      <span>
+                        I confirm that{" "}
+                        <strong>{resolvedPreview.accountName}</strong> is my
+                        account name and understand all future withdrawals must
+                        go to this same account name.
+                      </span>
+                    </label>
+                  </div>
+                )}
+
                 <button
                   type="button"
                   onClick={handleConfirmAndSaveBeneficiary}
-                  disabled={savingBeneficiary}
-                  className="w-full rounded-xl bg-emerald-600 py-2.5 text-xs font-bold text-white transition hover:bg-emerald-500 disabled:opacity-50"
+                  disabled={
+                    savingBeneficiary ||
+                    (resolvedPreview.isFirstTimeLock && !acknowledgedNameLock)
+                  }
+                  className="w-full rounded-xl bg-emerald-600 py-3 text-xs font-bold text-white transition hover:bg-emerald-500 disabled:opacity-50"
                 >
                   {savingBeneficiary ? (
                     <span className="inline-flex items-center justify-center gap-2">
                       <Loader2 className="h-4 w-4 animate-spin" />
-                      Saving beneficiary...
+                      Saving &amp; locking verified name...
                     </span>
+                  ) : resolvedPreview.isFirstTimeLock ? (
+                    "Confirm & Lock This Account Name"
                   ) : (
                     "Confirm & Save Bank Account"
                   )}
@@ -852,7 +1005,7 @@ function WithdrawPage() {
               </button>
             </div>
 
-            <div className="mb-4 rounded-xl border border-border bg-secondary/40 p-3 text-xs space-y-1">
+            <div className="mb-4 space-y-1 rounded-xl border border-border bg-secondary/40 p-3 text-xs">
               <p className="font-bold text-foreground">
                 {formatNgn(numericAmount)} → {selectedBeneficiary.account_name}
               </p>
