@@ -1,0 +1,916 @@
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import {
+  Building2,
+  CheckCircle2,
+  Plus,
+  Search,
+  ShieldCheck,
+  Wallet,
+  ArrowUpRight,
+  Lock,
+  X,
+  Loader2,
+  AlertCircle,
+  Clock,
+  RefreshCw,
+} from "lucide-react";
+import { toast } from "sonner";
+import { useAuth } from "@/hooks/use-auth";
+import { supabase } from "@/lib/supabase";
+
+export const Route = createFileRoute("/_authenticated/withdraw")({
+  head: () => ({ meta: [{ title: "Withdraw — VevuPay" }] }),
+  component: WithdrawPage,
+});
+
+interface PaystackBank {
+  code: string;
+  name: string;
+  slug?: string;
+}
+
+interface BeneficiaryRow {
+  id: string;
+  bank_code: string;
+  bank_name: string;
+  account_number: string;
+  account_name: string;
+  last_used_at: string | null;
+  created_at: string;
+}
+
+interface WithdrawalRow {
+  id: string;
+  reference: string;
+  amount: number;
+  fee: number;
+  total_debit: number;
+  bank_name: string;
+  account_number: string;
+  account_name: string;
+  status: "pending" | "processing" | "completed" | "failed" | "reversed";
+  failure_reason: string | null;
+  created_at: string;
+}
+
+const ACTIVE_SESSION_STORAGE_KEY = "vevupay_active_session_id";
+const MIN_WITHDRAWAL = 500;
+const MAX_WITHDRAWAL = 1_000_000;
+
+function estimateFeeNgn(amount: number): number {
+  if (!Number.isFinite(amount) || amount <= 0) return 0;
+  if (amount <= 5_000) return 25;
+  if (amount <= 50_000) return 50;
+  return 100;
+}
+
+function formatNgn(value: number): string {
+  return new Intl.NumberFormat("en-NG", {
+    style: "currency",
+    currency: "NGN",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(Number.isFinite(value) ? value : 0);
+}
+
+function formatDateTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "—";
+  return new Intl.DateTimeFormat("en-NG", {
+    dateStyle: "medium",
+    timeStyle: "short",
+  }).format(d);
+}
+
+function getLocalActiveSessionId(): string | undefined {
+  try {
+    return localStorage.getItem(ACTIVE_SESSION_STORAGE_KEY)?.trim() || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function WithdrawPage() {
+  const navigate = useNavigate();
+  const { user } = useAuth();
+
+  const [walletBalance, setWalletBalance] = useState<number>(0);
+  const [loadingBalance, setLoadingBalance] = useState(true);
+
+  const [beneficiaries, setBeneficiaries] = useState<BeneficiaryRow[]>([]);
+  const [loadingBeneficiaries, setLoadingBeneficiaries] = useState(true);
+  const [selectedBeneficiaryId, setSelectedBeneficiaryId] = useState<string>("");
+
+  // Add / Verify Bank Account states
+  const [showAddAccount, setShowAddAccount] = useState(false);
+  const [banks, setBanks] = useState<PaystackBank[]>([]);
+  const [loadingBanks, setLoadingBanks] = useState(false);
+  const [bankSearch, setBankSearch] = useState("");
+  const [selectedBankCode, setSelectedBankCode] = useState("");
+  const [accountNumber, setAccountNumber] = useState("");
+  const [resolvingAccount, setResolvingAccount] = useState(false);
+  const [savingBeneficiary, setSavingBeneficiary] = useState(false);
+  const [resolvedPreview, setResolvedPreview] = useState<{
+    bankCode: string;
+    bankName: string;
+    accountNumber: string;
+    accountName: string;
+  } | null>(null);
+  const [accountError, setAccountError] = useState<string | null>(null);
+
+  // Withdrawal Amount + PIN Modal states
+  const [amountInput, setAmountInput] = useState("");
+  const [showPinModal, setShowPinModal] = useState(false);
+  const [pin, setPin] = useState("");
+  const [submittingWithdrawal, setSubmittingWithdrawal] = useState(false);
+  const [withdrawalError, setWithdrawalError] = useState<string | null>(null);
+
+  // Withdrawal History
+  const [withdrawals, setWithdrawals] = useState<WithdrawalRow[]>([]);
+  const [loadingHistory, setLoadingHistory] = useState(true);
+
+  const numericAmount = useMemo(() => {
+    const cleaned = amountInput.replace(/,/g, "").trim();
+    const parsed = Number(cleaned);
+    return Number.isFinite(parsed) ? parsed : 0;
+  }, [amountInput]);
+
+  const estimatedFee = useMemo(
+    () => (numericAmount >= MIN_WITHDRAWAL ? estimateFeeNgn(numericAmount) : 0),
+    [numericAmount],
+  );
+
+  const estimatedTotalDebit = useMemo(
+    () => (numericAmount >= MIN_WITHDRAWAL ? numericAmount + estimatedFee : 0),
+    [numericAmount, estimatedFee],
+  );
+
+  const selectedBeneficiary = useMemo(
+    () => beneficiaries.find((b) => b.id === selectedBeneficiaryId) || null,
+    [beneficiaries, selectedBeneficiaryId],
+  );
+
+  const filteredBanks = useMemo(() => {
+    const q = bankSearch.trim().toLowerCase();
+    if (!q) return banks;
+    return banks.filter(
+      (b) => b.name.toLowerCase().includes(q) || b.code.toLowerCase().includes(q),
+    );
+  }, [banks, bankSearch]);
+
+  const loadWalletBalance = useCallback(async () => {
+    if (!user) return;
+    setLoadingBalance(true);
+    try {
+      const { data, error } = await supabase
+        .from("wallets")
+        .select("balance")
+        .eq("user_id", user.id)
+        .maybeSingle();
+
+      if (error) throw error;
+      setWalletBalance(Number(data?.balance ?? 0));
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to load wallet balance.");
+    } finally {
+      setLoadingBalance(false);
+    }
+  }, [user]);
+
+  const loadBeneficiaries = useCallback(async () => {
+    if (!user) return;
+    setLoadingBeneficiaries(true);
+    try {
+      const { data, error } = await supabase
+        .from("withdrawal_beneficiaries")
+        .select(
+          "id, bank_code, bank_name, account_number, account_name, last_used_at, created_at",
+        )
+        .eq("user_id", user.id)
+        .order("last_used_at", { ascending: false, nullsFirst: false })
+        .order("created_at", { ascending: false });
+
+      if (error) throw error;
+      const rows = (data ?? []) as BeneficiaryRow[];
+      setBeneficiaries(rows);
+
+      if (rows.length > 0) {
+        setSelectedBeneficiaryId((prev) =>
+          rows.some((r) => r.id === prev) ? prev : rows[0].id,
+        );
+        setShowAddAccount(false);
+      } else {
+        setShowAddAccount(true);
+      }
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to load saved bank accounts.");
+    } finally {
+      setLoadingBeneficiaries(false);
+    }
+  }, [user]);
+
+  const loadWithdrawalHistory = useCallback(async () => {
+    if (!user) return;
+    setLoadingHistory(true);
+    try {
+      const { data, error } = await supabase
+        .from("withdrawals")
+        .select(
+          "id, reference, amount, fee, total_debit, bank_name, account_number, account_name, status, failure_reason, created_at",
+        )
+        .eq("user_id", user.id)
+        .order("created_at", { ascending: false })
+        .limit(20);
+
+      if (error) throw error;
+      setWithdrawals((data ?? []) as WithdrawalRow[]);
+    } catch (err: any) {
+      toast.error(err?.message || "Failed to load withdrawal history.");
+    } finally {
+      setLoadingHistory(false);
+    }
+  }, [user]);
+
+  const loadBanks = useCallback(async () => {
+    if (banks.length > 0 || loadingBanks) return;
+    setLoadingBanks(true);
+    try {
+      const res = await fetch(
+        "https://api.paystack.co/bank?currency=NGN&perPage=100", //
+      );
+      const json = await res.json();
+      if (!res.ok || !Array.isArray(json?.data)) {
+        throw new Error("Could not load Nigerian banks list.");
+      }
+
+      const deduped = new Map<string, PaystackBank>();
+      for (const item of json.data) {
+        if (item?.active === false) continue;
+        const code = String(item?.code || "").trim();
+        const name = String(item?.name || "").trim();
+        if (code && name && !deduped.has(code)) {
+          deduped.set(code, { code, name, slug: item?.slug });
+        }
+      }
+
+      const list = Array.from(deduped.values()).sort((a, b) =>
+        a.name.localeCompare(b.name),
+      );
+      setBanks(list);
+    } catch (err: any) {
+      toast.error(err?.message || "Unable to fetch bank list.");
+    } finally {
+      setLoadingBanks(false);
+    }
+  }, [banks.length, loadingBanks]);
+
+  useEffect(() => {
+    if (!user) return;
+    loadWalletBalance();
+    loadBeneficiaries();
+    loadWithdrawalHistory();
+  }, [user, loadWalletBalance, loadBeneficiaries, loadWithdrawalHistory]);
+
+  useEffect(() => {
+    if (showAddAccount) {
+      loadBanks();
+    }
+  }, [showAddAccount, loadBanks]);
+
+  const handleResolveAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAccountError(null);
+    setResolvedPreview(null);
+
+    const bankObj = banks.find((b) => b.code === selectedBankCode);
+    const cleanAccount = accountNumber.replace(/\D/g, "").trim();
+
+    if (!selectedBankCode || !bankObj) {
+      setAccountError("Please select your bank.");
+      return;
+    }
+    if (!/^\d{10}$/.test(cleanAccount)) {
+      setAccountError("Enter a valid 10-digit account number.");
+      return;
+    }
+
+    setResolvingAccount(true);
+    try {
+      const { data, error } = await supabase.functions.invoke(
+        "resolve-withdrawal-account",
+        {
+          body: {
+            action: "resolve",
+            bankCode: bankObj.code,
+            bankName: bankObj.name,
+            accountNumber: cleanAccount,
+          },
+        },
+      );
+
+      if (error || !data?.success || !data?.accountName) {
+        throw new Error(
+          data?.error ||
+            error?.message ||
+            "Could not verify account details.",
+        );
+      }
+
+      setResolvedPreview({
+        bankCode: bankObj.code,
+        bankName: bankObj.name,
+        accountNumber: cleanAccount,
+        accountName: String(data.accountName).trim(),
+      });
+    } catch (err: any) {
+      setAccountError(err?.message || "Account verification failed.");
+    } finally {
+      setResolvingAccount(false);
+    }
+  };
+
+  const handleConfirmAndSaveBeneficiary = async () => {
+    if (!resolvedPreview || savingBeneficiary) return;
+    setAccountError(null);
+    setSavingBeneficiary(true);
+
+    try {
+      const { data, error } = await supabase.functions.invoke(
+        "resolve-withdrawal-account",
+        {
+          body: {
+            action: "confirm_and_save",
+            bankCode: resolvedPreview.bankCode,
+            bankName: resolvedPreview.bankName,
+            accountNumber: resolvedPreview.accountNumber,
+          },
+        },
+      );
+
+      if (error || !data?.success || !data?.beneficiary) {
+        throw new Error(
+          data?.error ||
+            error?.message ||
+            "Unable to save verified bank account.",
+        );
+      }
+
+      toast.success("Bank account verified and saved!");
+      await loadBeneficiaries();
+      setSelectedBeneficiaryId(data.beneficiary.id);
+      setResolvedPreview(null);
+      setAccountNumber("");
+      setSelectedBankCode("");
+      setShowAddAccount(false);
+    } catch (err: any) {
+      setAccountError(err?.message || "Failed to save bank account.");
+    } finally {
+      setSavingBeneficiary(false);
+    }
+  };
+
+  const handleOpenPinModal = (e: React.FormEvent) => {
+    e.preventDefault();
+    setWithdrawalError(null);
+
+    if (!selectedBeneficiary) {
+      setWithdrawalError("Select or add a verified bank account first.");
+      return;
+    }
+    if (numericAmount < MIN_WITHDRAWAL || numericAmount > MAX_WITHDRAWAL) {
+      setWithdrawalError(
+        `Enter an amount between ${formatNgn(MIN_WITHDRAWAL)} and ${formatNgn(MAX_WITHDRAWAL)}.`,
+      );
+      return;
+    }
+    if (estimatedTotalDebit > walletBalance) {
+      setWithdrawalError(
+        `Insufficient balance. You need ${formatNgn(estimatedTotalDebit)} (including fee).`,
+      );
+      return;
+    }
+
+    setPin("");
+    setShowPinModal(true);
+  };
+
+  const handleConfirmWithdrawalWithPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedBeneficiary || submittingWithdrawal) return;
+
+    if (!/^\d{4}$/.test(pin.trim())) {
+      setWithdrawalError("Enter your 4-digit transaction PIN.");
+      return;
+    }
+
+    setWithdrawalError(null);
+    setSubmittingWithdrawal(true);
+
+    try {
+      const { data, error } = await supabase.functions.invoke(
+        "initiate-withdrawal",
+        {
+          body: {
+            beneficiaryId: selectedBeneficiary.id,
+            amount: numericAmount,
+            pin: pin.trim(),
+            activeSessionId: getLocalActiveSessionId(),
+          },
+        },
+      );
+
+      if (error || !data?.success) {
+        throw new Error(
+          data?.error || error?.message || "Withdrawal could not be completed.",
+        );
+      }
+
+      toast.success(
+        `Withdrawal of ${formatNgn(numericAmount)} submitted for processing!`,
+      );
+      setShowPinModal(false);
+      setPin("");
+      setAmountInput("");
+      await Promise.all([
+        loadWalletBalance(),
+        loadBeneficiaries(),
+        loadWithdrawalHistory(),
+      ]);
+    } catch (err: any) {
+      setWithdrawalError(err?.message || "Withdrawal failed.");
+    } finally {
+      setSubmittingWithdrawal(false);
+    }
+  };
+
+  const renderStatusBadge = (status: WithdrawalRow["status"]) => {
+    switch (status) {
+      case "completed":
+        return (
+          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-400">
+            <CheckCircle2 className="h-3.5 w-3.5" />
+            Completed
+          </span>
+        );
+      case "processing":
+      case "pending":
+        return (
+          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-semibold text-amber-400">
+            <Clock className="h-3.5 w-3.5" />
+            {status === "processing" ? "Processing" : "Pending"}
+          </span>
+        );
+      case "failed":
+      case "reversed":
+        return (
+          <span className="inline-flex items-center gap-1 rounded-full bg-destructive/15 px-2.5 py-0.5 text-xs font-semibold text-destructive">
+            <AlertCircle className="h-3.5 w-3.5" />
+            {status === "reversed" ? "Reversed & Refunded" : "Failed & Refunded"}
+          </span>
+        );
+    }
+  };
+
+  return (
+    <div className="mx-auto max-w-2xl space-y-6 px-4 py-6">
+      <div className="flex items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold">Withdraw Funds</h1>
+          <p className="text-xs text-muted-foreground">
+            Withdrawals are restricted to bank accounts matching your verified
+            profile name.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            loadWalletBalance();
+            loadWithdrawalHistory();
+          }}
+          className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-secondary/60 px-3 py-2 text-xs font-medium hover:border-primary transition"
+        >
+          <RefreshCw className="h-3.5 w-3.5" />
+          Refresh
+        </button>
+      </div>
+
+      {/* Wallet Balance Banner */}
+      <div className="surface flex items-center justify-between p-4">
+        <div className="flex items-center gap-3">
+          <div className="rounded-xl bg-primary/15 p-2.5 text-primary">
+            <Wallet className="h-5 w-5" />
+          </div>
+          <div>
+            <p className="text-xs text-muted-foreground">Available Wallet Balance</p>
+            <p className="text-xl font-bold">
+              {loadingBalance ? "..." : formatNgn(walletBalance)}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={() => navigate({ to: "/fund-wallet" })}
+          className="text-xs font-semibold text-primary hover:underline"
+        >
+          Fund Wallet
+        </button>
+      </div>
+
+      {/* Step 1: Saved Beneficiaries / Add Verified Bank Account */}
+      <div className="surface space-y-4 p-4 sm:p-5">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="flex items-center gap-2 text-base font-bold">
+            <Building2 className="h-4 w-4 text-primary" />
+            Destination Bank Account
+          </h2>
+          <button
+            type="button"
+            onClick={() => {
+              setAccountError(null);
+              setResolvedPreview(null);
+              setShowAddAccount((prev) => !prev);
+            }}
+            className="inline-flex items-center gap-1 rounded-lg bg-primary/10 px-2.5 py-1.5 text-xs font-semibold text-primary hover:bg-primary/20 transition"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            {showAddAccount ? "Use Saved Account" : "Add Bank Account"}
+          </button>
+        </div>
+
+        {!showAddAccount && (
+          <>
+            {loadingBeneficiaries ? (
+              <div className="flex justify-center py-6">
+                <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+              </div>
+            ) : beneficiaries.length === 0 ? (
+              <p className="rounded-xl border border-border bg-secondary/40 p-3.5 text-xs text-muted-foreground">
+                No verified bank accounts yet. Click &ldquo;Add Bank Account&rdquo;
+                to verify and save yours.
+              </p>
+            ) : (
+              <div className="space-y-2.5">
+                {beneficiaries.map((ben) => {
+                  const active = ben.id === selectedBeneficiaryId;
+                  return (
+                    <button
+                      key={ben.id}
+                      type="button"
+                      onClick={() => setSelectedBeneficiaryId(ben.id)}
+                      className={`w-full rounded-xl border p-3.5 text-left transition ${
+                        active
+                          ? "border-primary bg-primary/10"
+                          : "border-border bg-secondary/30 hover:border-primary/50"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-bold">
+                          {ben.account_name}
+                        </span>
+                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-400">
+                          <ShieldCheck className="h-3 w-3" />
+                          Verified
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        {ben.bank_name} ·{" "}
+                        <span className="font-mono">{ben.account_number}</span>
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </>
+        )}
+
+        {showAddAccount && (
+          <div className="space-y-3.5 rounded-xl border border-border bg-secondary/30 p-4">
+            <form onSubmit={handleResolveAccount} className="space-y-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                  Search &amp; Select Bank
+                </label>
+                <div className="relative mb-2">
+                  <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                  <input
+                    type="text"
+                    value={bankSearch}
+                    onChange={(e) => setBankSearch(e.target.value)}
+                    placeholder="Filter banks (e.g. Access, GTBank, Kuda, OPay)..."
+                    className="input-field pl-9 py-2 text-xs"
+                  />
+                </div>
+                <select
+                  value={selectedBankCode}
+                  onChange={(e) => {
+                    setSelectedBankCode(e.target.value);
+                    setResolvedPreview(null);
+                  }}
+                  disabled={loadingBanks}
+                  className="input-field text-sm"
+                >
+                  <option value="">
+                    {loadingBanks ? "Loading banks..." : "Choose a bank"}
+                  </option>
+                  {filteredBanks.map((bank) => (
+                    <option key={bank.code} value={bank.code}>
+                      {bank.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                  10-Digit Account Number
+                </label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={10}
+                  value={accountNumber}
+                  onChange={(e) => {
+                    setAccountNumber(e.target.value.replace(/\D/g, ""));
+                    setResolvedPreview(null);
+                  }}
+                  placeholder="0123456789"
+                  className="input-field font-mono text-sm tracking-wider"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={
+                  resolvingAccount ||
+                  !selectedBankCode ||
+                  accountNumber.length !== 10
+                }
+                className="btn-primary w-full py-2.5 text-sm disabled:opacity-50"
+              >
+                {resolvingAccount ? (
+                  <span className="inline-flex items-center gap-2">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Verifying account name...
+                  </span>
+                ) : (
+                  "Verify Account Name"
+                )}
+              </button>
+            </form>
+
+            {accountError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive"
+              >
+                {accountError}
+              </div>
+            )}
+
+            {resolvedPreview && (
+              <div className="space-y-3 rounded-xl border border-emerald-500/35 bg-emerald-500/10 p-3.5">
+                <div>
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
+                    Resolved Account Name
+                  </p>
+                  <p className="mt-0.5 text-sm font-bold">
+                    {resolvedPreview.accountName}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {resolvedPreview.bankName} ·{" "}
+                    <span className="font-mono">
+                      {resolvedPreview.accountNumber}
+                    </span>
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleConfirmAndSaveBeneficiary}
+                  disabled={savingBeneficiary}
+                  className="w-full rounded-xl bg-emerald-600 py-2.5 text-xs font-bold text-white transition hover:bg-emerald-500 disabled:opacity-50"
+                >
+                  {savingBeneficiary ? (
+                    <span className="inline-flex items-center justify-center gap-2">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Saving beneficiary...
+                    </span>
+                  ) : (
+                    "Confirm & Save Bank Account"
+                  )}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Step 2: Withdrawal Amount & Fee Summary */}
+      <form onSubmit={handleOpenPinModal} className="surface space-y-4 p-4 sm:p-5">
+        <h2 className="flex items-center gap-2 text-base font-bold">
+          <ArrowUpRight className="h-4 w-4 text-primary" />
+          Withdrawal Amount
+        </h2>
+
+        <div>
+          <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+            Amount to Withdraw (NGN)
+          </label>
+          <input
+            type="text"
+            inputMode="decimal"
+            value={amountInput}
+            onChange={(e) => setAmountInput(e.target.value)}
+            placeholder="5,000"
+            className="input-field text-lg font-bold"
+          />
+          <div className="mt-2 flex flex-wrap gap-2">
+            {[1000, 2000, 5000, 10000, 20000].map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                onClick={() => setAmountInput(String(preset))}
+                className="rounded-lg border border-border bg-secondary/60 px-2.5 py-1 text-xs font-semibold hover:border-primary transition"
+              >
+                ₦{preset.toLocaleString()}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-1.5 rounded-xl border border-border bg-secondary/30 p-3.5 text-xs">
+          <div className="flex justify-between text-muted-foreground">
+            <span>Withdrawal Amount</span>
+            <span className="font-semibold text-foreground">
+              {formatNgn(numericAmount)}
+            </span>
+          </div>
+          <div className="flex justify-between text-muted-foreground">
+            <span>Transfer Fee</span>
+            <span className="font-semibold text-foreground">
+              {formatNgn(estimatedFee)}
+            </span>
+          </div>
+          <div className="flex justify-between border-t border-border pt-2 text-sm font-bold">
+            <span>Total Wallet Debit</span>
+            <span className="text-primary">{formatNgn(estimatedTotalDebit)}</span>
+          </div>
+        </div>
+
+        {withdrawalError && (
+          <div
+            role="alert"
+            className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive"
+          >
+            {withdrawalError}
+          </div>
+        )}
+
+        <button
+          type="submit"
+          disabled={
+            !selectedBeneficiary ||
+            numericAmount < MIN_WITHDRAWAL ||
+            estimatedTotalDebit > walletBalance
+          }
+          className="btn-primary w-full py-3 text-sm font-bold disabled:opacity-50"
+        >
+          Continue to Transaction PIN
+        </button>
+      </form>
+
+      {/* Step 3: Withdrawal History */}
+      <div className="surface space-y-3 p-4 sm:p-5">
+        <h2 className="text-base font-bold">Recent Withdrawals</h2>
+
+        {loadingHistory ? (
+          <div className="flex justify-center py-6">
+            <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+          </div>
+        ) : withdrawals.length === 0 ? (
+          <p className="rounded-xl border border-border bg-secondary/40 p-3.5 text-xs text-muted-foreground">
+            No withdrawals made yet.
+          </p>
+        ) : (
+          <ul className="divide-y divide-border rounded-xl border border-border">
+            {withdrawals.map((item) => (
+              <li key={item.id} className="space-y-1.5 p-3.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-sm font-bold">
+                    {formatNgn(item.amount)}
+                  </span>
+                  {renderStatusBadge(item.status)}
+                </div>
+                <p className="text-muted-foreground">
+                  {item.bank_name} ·{" "}
+                  <span className="font-mono">{item.account_number}</span> (
+                  {item.account_name})
+                </p>
+                <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+                  <span className="font-mono">Ref: {item.reference}</span>
+                  <span>{formatDateTime(item.created_at)}</span>
+                </div>
+                {item.failure_reason && item.status !== "completed" && (
+                  <p className="text-[11px] text-destructive">
+                    {item.failure_reason}
+                  </p>
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      {/* Transaction PIN Modal */}
+      {showPinModal && selectedBeneficiary && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm withdrawal with transaction PIN"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-sm rounded-2xl border border-border bg-card p-6 shadow-2xl">
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="flex items-center gap-2 text-base font-bold">
+                <Lock className="h-4 w-4 text-primary" />
+                Confirm Withdrawal
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  if (submittingWithdrawal) return;
+                  setShowPinModal(false);
+                  setPin("");
+                }}
+                aria-label="Close PIN modal"
+                className="rounded-lg p-1 text-muted-foreground hover:bg-secondary"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mb-4 rounded-xl border border-border bg-secondary/40 p-3 text-xs space-y-1">
+              <p className="font-bold text-foreground">
+                {formatNgn(numericAmount)} → {selectedBeneficiary.account_name}
+              </p>
+              <p className="text-muted-foreground">
+                {selectedBeneficiary.bank_name} ·{" "}
+                <span className="font-mono">
+                  {selectedBeneficiary.account_number}
+                </span>
+              </p>
+              <p className="text-muted-foreground">
+                Total Debit: <strong>{formatNgn(estimatedTotalDebit)}</strong>
+              </p>
+            </div>
+
+            <form onSubmit={handleConfirmWithdrawalWithPin} className="space-y-4">
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-muted-foreground">
+                  Enter 4-Digit Transaction PIN
+                </label>
+                <input
+                  type="password"
+                  inputMode="numeric"
+                  maxLength={4}
+                  autoFocus
+                  value={pin}
+                  onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}
+                  placeholder="••••"
+                  className="input-field text-center text-xl tracking-[0.5em]"
+                />
+              </div>
+
+              {withdrawalError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive"
+                >
+                  {withdrawalError}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={submittingWithdrawal || pin.length !== 4}
+                className="btn-primary w-full py-3 text-sm font-bold disabled:opacity-50"
+              >
+                {submittingWithdrawal ? (
+                  <span className="inline-flex items-center justify-center gap-2">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Processing transfer...
+                  </span>
+                ) : (
+                  `Withdraw ${formatNgn(numericAmount)}`
+                )}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
