@@ -1809,4 +1809,40 @@ function AuthPage() {
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-bold uppercase tracking-wider text-muted-foreground">
-                    Describe
+                    Describe Your Issue
+                  </label>
+                  <textarea
+                    required
+                    rows={4}
+                    value={supportMessage}
+                    onChange={(e) => setSupportMessage(e.target.value)}
+                    placeholder="Tell us what happened when trying to sign in or create an account..."
+                    className="w-full rounded-xl border border-border bg-secondary p-3 text-sm text-foreground outline-none focus:border-primary"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={supportSubmitting}
+                  className="w-full rounded-xl bg-primary py-3 font-semibold text-primary-foreground shadow-md transition hover:opacity-95 disabled:opacity-50"
+                >
+                  {supportSubmitting ? (
+                    <Loader2 className="mx-auto h-4 w-4 animate-spin" />
+                  ) : (
+                    'Send Support Report'
+                  )}
+                </button>
+              </form>
+            )}
+          </div>
+        </div>
+      )}
+
+      {legalSlug && (
+        <LegalModal
+          slug={legalSlug}
+          onClose={() => setLegalSlug(null)}
+        />
+      )}
+    </div>
+  );
+}
