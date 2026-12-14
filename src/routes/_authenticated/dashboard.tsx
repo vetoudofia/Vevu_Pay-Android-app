@@ -1,4 +1,3 @@
-// src/routes/_authenticated/dashboard.tsx
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -8,6 +7,7 @@ import {
   Zap,
   Dice6,
   ArrowRightLeft,
+  ArrowUpRight,
   Plus,
   Eye,
   EyeOff,
@@ -629,19 +629,28 @@ function Dashboard() {
 
         {/* Action Buttons inside Card */}
         <div className="relative z-10 mt-5 space-y-2.5">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-3 gap-2.5">
             <Link
               to="/fund-wallet"
-              className="flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-blue-600 to-cyan-600 py-3 text-sm font-bold text-white shadow-lg shadow-cyan-500/20 transition hover:brightness-115"
+              className="flex items-center justify-center gap-1.5 rounded-2xl bg-gradient-to-r from-blue-600 to-cyan-600 py-3 px-2 text-xs sm:text-sm font-bold text-white shadow-lg shadow-cyan-500/20 transition hover:brightness-115"
             >
-              <Plus className="h-4 w-4" /> Fund wallet
+              <Plus className="h-4 w-4 shrink-0" />
+              <span>Fund</span>
+            </Link>
+            <Link
+              to="/withdraw"
+              className="flex items-center justify-center gap-1.5 rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 py-3 px-2 text-xs sm:text-sm font-bold text-white shadow-lg shadow-purple-500/20 transition hover:brightness-115"
+            >
+              <ArrowUpRight className="h-4 w-4 shrink-0" />
+              <span>Withdraw</span>
             </Link>
             <Link
               to="/airtime-to-cash"
               title="Airtime to Cash"
-              className="flex items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 py-3 text-sm font-bold text-white shadow-lg shadow-emerald-500/20 transition hover:brightness-115"
+              className="flex items-center justify-center gap-1.5 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 py-3 px-2 text-xs sm:text-sm font-bold text-white shadow-lg shadow-emerald-500/20 transition hover:brightness-115"
             >
-              <ArrowRightLeft className="h-4 w-4" /> A2C
+              <ArrowRightLeft className="h-4 w-4 shrink-0" />
+              <span>A2C</span>
             </Link>
           </div>
           {isZeroBalance && (
