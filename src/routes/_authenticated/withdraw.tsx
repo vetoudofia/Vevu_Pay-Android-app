@@ -1,5 +1,5 @@
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Building2,
   CheckCircle2,
@@ -10,6 +10,7 @@ import {
   Wallet,
   ArrowUpRight,
   Lock,
+  KeyRound,
   X,
   Loader2,
   AlertCircle,
@@ -104,6 +105,10 @@ function WithdrawPage() {
   );
   const [loadingProfileLock, setLoadingProfileLock] = useState(true);
 
+  const [hasPin, setHasPin] = useState<boolean | null>(null);
+  const [checkingPinStatus, setCheckingPinStatus] = useState(false);
+  const [pinSetupPromptOpen, setPinSetupPromptOpen] = useState(false);
+
   const [beneficiaries, setBeneficiaries] = useState<BeneficiaryRow[]>([]);
   const [loadingBeneficiaries, setLoadingBeneficiaries] = useState(true);
   const [selectedBeneficiaryId, setSelectedBeneficiaryId] = useState<string>("");
@@ -127,12 +132,13 @@ function WithdrawPage() {
   } | null>(null);
   const [accountError, setAccountError] = useState<string | null>(null);
 
-  // Withdrawal Amount + PIN Modal states
+  // Withdrawal Amount + 6-Digit PIN Modal states
   const [amountInput, setAmountInput] = useState("");
   const [showPinModal, setShowPinModal] = useState(false);
   const [pin, setPin] = useState("");
   const [submittingWithdrawal, setSubmittingWithdrawal] = useState(false);
   const [withdrawalError, setWithdrawalError] = useState<string | null>(null);
+  const pinInputRef = useRef<HTMLInputElement>(null);
 
   // Withdrawal History
   const [withdrawals, setWithdrawals] = useState<WithdrawalRow[]>([]);
@@ -166,6 +172,26 @@ function WithdrawPage() {
       (b) => b.name.toLowerCase().includes(q) || b.code.toLowerCase().includes(q),
     );
   }, [banks, bankSearch]);
+
+  const checkUserHasPin = useCallback(async (): Promise<boolean | null> => {
+    if (!user) return null;
+    setCheckingPinStatus(true);
+    try {
+      const { data, error } = await supabase.functions.invoke(
+        "get-transaction-pin-status",
+        { body: {} },
+      );
+      if (!error && typeof data?.hasPin === "boolean") {
+        setHasPin(data.hasPin);
+        return data.hasPin;
+      }
+      return hasPin;
+    } catch {
+      return hasPin;
+    } finally {
+      setCheckingPinStatus(false);
+    }
+  }, [user, hasPin]);
 
   const loadLockedProfileName = useCallback(async () => {
     if (!user) return;
@@ -299,12 +325,14 @@ function WithdrawPage() {
 
   useEffect(() => {
     if (!user) return;
-    loadLockedProfileName();
-    loadWalletBalance();
-    loadBeneficiaries();
-    loadWithdrawalHistory();
+    void checkUserHasPin();
+    void loadLockedProfileName();
+    void loadWalletBalance();
+    void loadBeneficiaries();
+    void loadWithdrawalHistory();
   }, [
     user,
+    checkUserHasPin,
     loadLockedProfileName,
     loadWalletBalance,
     loadBeneficiaries,
@@ -313,7 +341,7 @@ function WithdrawPage() {
 
   useEffect(() => {
     if (showAddAccount) {
-      loadBanks();
+      void loadBanks();
     }
   }, [showAddAccount, loadBanks]);
 
@@ -430,7 +458,7 @@ function WithdrawPage() {
     }
   };
 
-  const handleOpenPinModal = (e: React.FormEvent) => {
+  const handleOpenPinModal = async (e: React.FormEvent) => {
     e.preventDefault();
     setWithdrawalError(null);
 
@@ -451,6 +479,12 @@ function WithdrawPage() {
       return;
     }
 
+    const pinExists = await checkUserHasPin();
+    if (pinExists === false) {
+      setPinSetupPromptOpen(true);
+      return;
+    }
+
     setPin("");
     setShowPinModal(true);
   };
@@ -459,8 +493,8 @@ function WithdrawPage() {
     e.preventDefault();
     if (!selectedBeneficiary || submittingWithdrawal) return;
 
-    if (!/^\d{4}$/.test(pin.trim())) {
-      setWithdrawalError("Enter your 4-digit transaction PIN.");
+    if (!/^\d{6}$/.test(pin.trim())) {
+      setWithdrawalError("PIN must be exactly 6 digits.");
       return;
     }
 
@@ -481,9 +515,19 @@ function WithdrawPage() {
       );
 
       if (error || !data?.success) {
-        throw new Error(
-          data?.error || error?.message || "Withdrawal could not be completed.",
-        );
+        const msg =
+          data?.error || error?.message || "Withdrawal could not be completed.";
+        if (
+          msg.toLowerCase().includes("set up your pin") ||
+          msg.toLowerCase().includes("no pin")
+        ) {
+          setShowPinModal(false);
+          setPin("");
+          setHasPin(false);
+          setPinSetupPromptOpen(true);
+          return;
+        }
+        throw new Error(msg);
       }
 
       toast.success(
@@ -498,6 +542,7 @@ function WithdrawPage() {
         loadWithdrawalHistory(),
       ]);
     } catch (err: any) {
+      setPin("");
       setWithdrawalError(err?.message || "Withdrawal failed.");
     } finally {
       setSubmittingWithdrawal(false);
@@ -546,8 +591,8 @@ function WithdrawPage() {
         <button
           type="button"
           onClick={() => {
-            loadWalletBalance();
-            loadWithdrawalHistory();
+            void loadWalletBalance();
+            void loadWithdrawalHistory();
           }}
           className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-secondary/60 px-3 py-2 text-xs font-medium hover:border-primary transition"
         >
@@ -862,7 +907,10 @@ function WithdrawPage() {
       </div>
 
       {/* Step 2: Withdrawal Amount & Fee Summary */}
-      <form onSubmit={handleOpenPinModal} className="surface space-y-4 p-4 sm:p-5">
+      <form
+        onSubmit={(e) => void handleOpenPinModal(e)}
+        className="surface space-y-4 p-4 sm:p-5"
+      >
         <h2 className="flex items-center gap-2 text-base font-bold">
           <ArrowUpRight className="h-4 w-4 text-primary" />
           Withdrawal Amount
@@ -925,13 +973,21 @@ function WithdrawPage() {
         <button
           type="submit"
           disabled={
+            checkingPinStatus ||
             !selectedBeneficiary ||
             numericAmount < MIN_WITHDRAWAL ||
             estimatedTotalDebit > walletBalance
           }
           className="btn-primary w-full py-3 text-sm font-bold disabled:opacity-50"
         >
-          Continue to Transaction PIN
+          {checkingPinStatus ? (
+            <span className="inline-flex items-center justify-center gap-2">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Checking PIN status...
+            </span>
+          ) : (
+            "Continue to Transaction PIN"
+          )}
         </button>
       </form>
 
@@ -977,19 +1033,69 @@ function WithdrawPage() {
         )}
       </div>
 
-      {/* Transaction PIN Modal */}
+      {/* SET UP YOUR PIN FIRST PROMPT */}
+      {pinSetupPromptOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Set up transaction PIN"
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-sm rounded-3xl border border-border bg-card p-6 text-card-foreground shadow-2xl">
+            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/15 text-primary">
+              <KeyRound className="h-6 w-6" />
+            </div>
+            <h3 className="text-center text-lg font-bold text-foreground">
+              Set up your PIN first
+            </h3>
+            <p className="mt-1.5 text-center text-sm text-muted-foreground">
+              You need a 6-digit transaction PIN before completing a withdrawal.
+            </p>
+            <div className="mt-6 flex gap-3">
+              <button
+                type="button"
+                onClick={() => setPinSetupPromptOpen(false)}
+                className="flex-1 rounded-xl bg-secondary py-3 text-sm font-semibold text-foreground hover:bg-secondary/80 transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPinSetupPromptOpen(false);
+                  navigate({ to: "/security", search: { setupPin: "1" } });
+                }}
+                className="flex-1 rounded-xl bg-primary py-3 text-sm font-bold text-primary-foreground shadow-md hover:opacity-95 transition"
+              >
+                Setup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 6-DIGIT TRANSACTION PIN MODAL */}
       {showPinModal && selectedBeneficiary && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Confirm withdrawal with transaction PIN"
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm"
+          aria-label="Confirm withdrawal with 6-digit transaction PIN"
+          className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4 backdrop-blur-sm"
+          onClick={() => {
+            if (submittingWithdrawal) return;
+            setShowPinModal(false);
+            setPin("");
+            setWithdrawalError(null);
+          }}
         >
-          <div className="w-full max-w-sm rounded-2xl border border-border bg-card p-6 shadow-2xl">
+          <div
+            className="w-full max-w-sm rounded-t-3xl sm:rounded-3xl border border-border bg-card p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="mb-4 flex items-center justify-between">
               <h3 className="flex items-center gap-2 text-base font-bold">
                 <Lock className="h-4 w-4 text-primary" />
-                Confirm Withdrawal
+                Enter 6-Digit PIN
               </h3>
               <button
                 type="button"
@@ -997,6 +1103,7 @@ function WithdrawPage() {
                   if (submittingWithdrawal) return;
                   setShowPinModal(false);
                   setPin("");
+                  setWithdrawalError(null);
                 }}
                 aria-label="Close PIN modal"
                 className="rounded-lg p-1 text-muted-foreground hover:bg-secondary"
@@ -1005,7 +1112,7 @@ function WithdrawPage() {
               </button>
             </div>
 
-            <div className="mb-4 space-y-1 rounded-xl border border-border bg-secondary/40 p-3 text-xs">
+            <div className="mb-5 space-y-1 rounded-xl border border-border bg-secondary/40 p-3 text-xs">
               <p className="font-bold text-foreground">
                 {formatNgn(numericAmount)} → {selectedBeneficiary.account_name}
               </p>
@@ -1020,27 +1127,50 @@ function WithdrawPage() {
               </p>
             </div>
 
-            <form onSubmit={handleConfirmWithdrawalWithPin} className="space-y-4">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-muted-foreground">
-                  Enter 4-Digit Transaction PIN
-                </label>
+            <form
+              onSubmit={(e) => void handleConfirmWithdrawalWithPin(e)}
+              className="space-y-4"
+            >
+              <div
+                className="relative flex justify-center gap-2 cursor-text"
+                onClick={() => pinInputRef.current?.focus()}
+              >
                 <input
-                  type="password"
+                  ref={pinInputRef}
+                  type="text"
                   inputMode="numeric"
-                  maxLength={4}
+                  maxLength={6}
                   autoFocus
+                  autoComplete="one-time-code"
+                  name="vevu_withdraw_txn_pin"
                   value={pin}
-                  onChange={(e) => setPin(e.target.value.replace(/\D/g, ""))}
-                  placeholder="••••"
-                  className="input-field text-center text-xl tracking-[0.5em]"
+                  onChange={(e) => {
+                    setWithdrawalError(null);
+                    setPin(e.target.value.replace(/\D/g, "").slice(0, 6));
+                  }}
+                  aria-label="6-digit transaction PIN"
+                  className="absolute inset-0 cursor-pointer opacity-0"
                 />
+                {[...Array(6)].map((_, i) => (
+                  <div
+                    key={i}
+                    className={`flex h-12 w-10 sm:w-11 items-center justify-center rounded-xl border-2 text-xl font-bold transition-all ${
+                      pin.length === i
+                        ? "border-primary bg-primary/5 shadow-[0_0_0_3px_hsl(var(--primary)/0.15)]"
+                        : pin.length > i
+                          ? "border-primary/50 bg-primary/10 text-primary"
+                          : "border-border bg-secondary text-foreground"
+                    }`}
+                  >
+                    {pin.length > i ? "•" : ""}
+                  </div>
+                ))}
               </div>
 
               {withdrawalError && (
                 <div
                   role="alert"
-                  className="rounded-lg border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive"
+                  className="rounded-lg border border-destructive/30 bg-destructive/10 p-2.5 text-center text-xs text-destructive"
                 >
                   {withdrawalError}
                 </div>
@@ -1048,7 +1178,7 @@ function WithdrawPage() {
 
               <button
                 type="submit"
-                disabled={submittingWithdrawal || pin.length !== 4}
+                disabled={submittingWithdrawal || pin.length !== 6}
                 className="btn-primary w-full py-3 text-sm font-bold disabled:opacity-50"
               >
                 {submittingWithdrawal ? (
