@@ -57,8 +57,27 @@ interface WithdrawalRow {
 }
 
 const ACTIVE_SESSION_STORAGE_KEY = "vevupay_active_session_id";
-const MIN_WITHDRAWAL = 500;
-const MAX_WITHDRAWAL = 1_000_000;
+const MIN_WITHDRAWAL = 50;
+const MAX_WITHDRAWAL = 100_000;
+const MAX_DAILY_WITHDRAWAL = 300_000;
+const FEE_FETCH_TIMEOUT_MS = 8_000;
+
+async function withTimeout<T>(
+  promiseLike: PromiseLike<T>,
+  ms: number,
+  timeoutMessage = "Request timed out due to a slow network connection.",
+): Promise<T> {
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timerId = setTimeout(() => reject(new Error(timeoutMessage)), ms);
+  });
+
+  try {
+    return await Promise.race([Promise.resolve(promiseLike), timeoutPromise]);
+  } finally {
+    if (timerId !== undefined) clearTimeout(timerId);
+  }
+}
 
 export function getLagosCalendarDate(date = new Date()): string {
   return new Intl.DateTimeFormat("en-CA", {
@@ -189,6 +208,9 @@ function WithdrawPage() {
 
   const [hasUsedDailyFreeSlotToday, setHasUsedDailyFreeSlotToday] =
     useState<boolean>(false);
+  const [withdrawnTodayAmount, setWithdrawnTodayAmount] = useState<number>(0);
+  const [loadingFeeStatus, setLoadingFeeStatus] = useState<boolean>(true);
+  const [feeStatusError, setFeeStatusError] = useState<string | null>(null);
 
   // Add / Verify Bank Account states
   const [showAddAccount, setShowAddAccount] = useState(false);
@@ -227,10 +249,21 @@ function WithdrawPage() {
     return Number.isFinite(parsed) ? parsed : 0;
   }, [amountInput]);
 
+  const remainingDailyLimit = useMemo(
+    () => Math.max(0, MAX_DAILY_WITHDRAWAL - withdrawnTodayAmount),
+    [withdrawnTodayAmount],
+  );
+
+  const exceedsDailyLimit =
+    numericAmount > 0 && numericAmount > remainingDailyLimit;
+
   const breakdown = useMemo(
     () =>
       calculateWithdrawalBreakdown({
-        amount: numericAmount >= MIN_WITHDRAWAL ? numericAmount : 0,
+        amount:
+          numericAmount >= MIN_WITHDRAWAL && numericAmount <= MAX_WITHDRAWAL
+            ? numericAmount
+            : 0,
         hasUsedDailyFreeSlotToday,
       }),
     [numericAmount, hasUsedDailyFreeSlotToday],
@@ -264,9 +297,10 @@ function WithdrawPage() {
     if (!user) return null;
     setCheckingPinStatus(true);
     try {
-      const { data, error } = await supabase.functions.invoke(
-        "get-transaction-pin-status",
-        { body: {} },
+      const { data, error } = await withTimeout(
+        supabase.functions.invoke("get-transaction-pin-status", { body: {} }),
+        FEE_FETCH_TIMEOUT_MS,
+        "Checking PIN status timed out due to a slow connection.",
       );
       if (!error && typeof data?.hasPin === "boolean") {
         setHasPin(data.hasPin);
@@ -358,32 +392,64 @@ function WithdrawPage() {
   const loadWithdrawalHistory = useCallback(async () => {
     if (!user) return;
     setLoadingHistory(true);
-    try {
-      const { data, error } = await supabase
-        .from("withdrawals")
-        .select(
-          "id, reference, amount, fee, total_debit, bank_name, account_number, account_name, status, failure_reason, created_at",
-        )
-        .eq("user_id", user.id)
-        .order("created_at", { ascending: false })
-        .limit(20);
+    setLoadingFeeStatus(true);
+    setFeeStatusError(null);
 
-      if (error) throw error;
+    try {
+      const { data, error } = await withTimeout(
+        supabase
+          .from("withdrawals")
+          .select(
+            "id, reference, amount, fee, total_debit, bank_name, account_number, account_name, status, failure_reason, created_at",
+          )
+          .eq("user_id", user.id)
+          .order("created_at", { ascending: false })
+          .limit(50),
+        FEE_FETCH_TIMEOUT_MS,
+        "Timed out while checking withdrawal charges and daily limits. Please check your network connection.",
+      );
+
+      if (error) {
+        throw new Error(
+          error.message ||
+            "Failed to load withdrawal charges due to a network issue.",
+        );
+      }
+
       const rows = (data ?? []) as WithdrawalRow[];
       setWithdrawals(rows);
 
       const lagosToday = getLagosCalendarDate();
-      const usedToday = rows.some((row) => {
-        if (!["completed", "processing", "pending", "reversed"].includes(row.status)) {
+      const todayActiveRows = rows.filter((row) => {
+        if (
+          !["completed", "processing", "pending", "reversed"].includes(row.status)
+        ) {
           return false;
         }
         return getLagosCalendarDate(new Date(row.created_at)) === lagosToday;
       });
-      setHasUsedDailyFreeSlotToday(usedToday);
+
+      const usedTodayFreeSlot = todayActiveRows.length > 0;
+      const spentToday = todayActiveRows.reduce(
+        (sum, row) => sum + Number(row.amount || 0),
+        0,
+      );
+
+      setHasUsedDailyFreeSlotToday(usedTodayFreeSlot);
+      setWithdrawnTodayAmount(spentToday);
+      setFeeStatusError(null);
     } catch (err: any) {
-      toast.error(err?.message || "Failed to load withdrawal history.");
+      const isOffline =
+        typeof navigator !== "undefined" && navigator.onLine === false;
+      setFeeStatusError(
+        isOffline
+          ? "No internet connection. Unable to fetch withdrawal charges or daily limits."
+          : err?.message ||
+              "Failed to get withdrawal charges due to a slow or unstable network.",
+      );
     } finally {
       setLoadingHistory(false);
+      setLoadingFeeStatus(false);
     }
   }, [user]);
 
@@ -559,13 +625,26 @@ function WithdrawPage() {
     e.preventDefault();
     setWithdrawalError(null);
 
+    if (loadingFeeStatus) {
+      setWithdrawalError(
+        "Still fetching withdrawal charges and daily limit status. Please wait a moment.",
+      );
+      return;
+    }
+
     if (!selectedBeneficiary) {
       setWithdrawalError("Select or add a verified bank account first.");
       return;
     }
     if (numericAmount < MIN_WITHDRAWAL || numericAmount > MAX_WITHDRAWAL) {
       setWithdrawalError(
-        `Enter an amount between ${formatNgn(MIN_WITHDRAWAL)} and ${formatNgn(MAX_WITHDRAWAL)}.`,
+        `Enter an amount between ${formatNgn(MIN_WITHDRAWAL)} and ${formatNgn(MAX_WITHDRAWAL)} per withdrawal.`,
+      );
+      return;
+    }
+    if (exceedsDailyLimit) {
+      setWithdrawalError(
+        `Daily withdrawal limit is ${formatNgn(MAX_DAILY_WITHDRAWAL)}. Remaining today: ${formatNgn(remainingDailyLimit)}.`,
       );
       return;
     }
@@ -600,16 +679,17 @@ function WithdrawPage() {
     setSubmittingWithdrawal(true);
 
     try {
-      const { data, error } = await supabase.functions.invoke(
-        "initiate-withdrawal",
-        {
+      const { data, error } = await withTimeout(
+        supabase.functions.invoke("initiate-withdrawal", {
           body: {
             beneficiaryId: selectedBeneficiary.id,
             amount: numericAmount,
             pin: pin.trim(),
             activeSessionId: getLocalActiveSessionId(),
           },
-        },
+        }),
+        15_000,
+        "Withdrawal request timed out due to a slow network connection. Check Recent Withdrawals before retrying.",
       );
 
       if (error || !data?.success) {
@@ -628,18 +708,20 @@ function WithdrawPage() {
         throw new Error(msg);
       }
 
+      const confirmedAmount = Number(data.amount ?? numericAmount);
       if (typeof data.balanceAfter === "number") {
         setWalletBalance(Number(data.balanceAfter));
       } else if (typeof data.totalDebit === "number") {
         setWalletBalance((prev) => Math.max(0, prev - Number(data.totalDebit)));
       }
 
-      if (data.isFreeWithdrawal || numericAmount < 2001) {
+      setWithdrawnTodayAmount((prev) => prev + confirmedAmount);
+      if (data.isFreeWithdrawal || confirmedAmount < 2001) {
         setHasUsedDailyFreeSlotToday(true);
       }
 
       toast.success(
-        `Withdrawal of ${formatNgn(Number(data.amount ?? numericAmount))} submitted for processing!`,
+        `Withdrawal of ${formatNgn(confirmedAmount)} submitted for processing!`,
       );
       setShowPinModal(false);
       setPin("");
@@ -692,8 +774,7 @@ function WithdrawPage() {
         <div>
           <h1 className="text-2xl font-bold">Withdraw Funds</h1>
           <p className="text-xs text-muted-foreground">
-            Send funds from your VevuPay wallet directly to your verified bank
-            account.
+            Min ₦50 · Max ₦100,000 per withdrawal · Max ₦300,000 per day.
           </p>
         </div>
 
@@ -1025,25 +1106,46 @@ function WithdrawPage() {
             <ArrowUpRight className="h-4 w-4 text-primary" />
             Withdrawal Amount
           </h2>
-          {numericAmount >= MIN_WITHDRAWAL && (
-            <span
-              className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
-                breakdown.isFreeWithdrawal
-                  ? "bg-emerald-500/15 text-emerald-400"
-                  : "bg-secondary text-muted-foreground"
-              }`}
-            >
-              {breakdown.isFreeWithdrawal
-                ? "Daily Free Withdrawal"
-                : "Standard Fees"}
+          {loadingFeeStatus ? (
+            <span className="inline-flex items-center gap-1 rounded-full bg-secondary px-2.5 py-0.5 text-[11px] font-medium text-muted-foreground">
+              <Loader2 className="h-3 w-3 animate-spin" />
+              Fetching charges...
             </span>
+          ) : feeStatusError ? (
+            <span className="rounded-full bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-400">
+              Network issue
+            </span>
+          ) : (
+            numericAmount >= MIN_WITHDRAWAL &&
+            numericAmount <= MAX_WITHDRAWAL && (
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                  breakdown.isFreeWithdrawal
+                    ? "bg-emerald-500/15 text-emerald-400"
+                    : "bg-secondary text-muted-foreground"
+                }`}
+              >
+                {breakdown.isFreeWithdrawal
+                  ? "Daily Free Withdrawal"
+                  : "Standard Fees"}
+              </span>
+            )
           )}
         </div>
 
         <div>
-          <label className="mb-1 block text-xs font-semibold text-muted-foreground">
-            Amount to Withdraw (NGN)
-          </label>
+          <div className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
+            <label className="font-semibold">
+              Amount to Withdraw (₦50 – ₦100,000)
+            </label>
+            <span>
+              Daily left:{" "}
+              <strong className="text-foreground">
+                {loadingFeeStatus ? "..." : formatNgn(remainingDailyLimit)}
+              </strong>{" "}
+              / {formatNgn(MAX_DAILY_WITHDRAWAL)}
+            </span>
+          </div>
           <input
             type="text"
             inputMode="decimal"
@@ -1052,11 +1154,11 @@ function WithdrawPage() {
               setWithdrawalError(null);
               setAmountInput(e.target.value);
             }}
-            placeholder="5,000"
+            placeholder="500"
             className="input-field text-lg font-bold"
           />
           <div className="mt-2 flex flex-wrap gap-2">
-            {[1000, 2000, 5000, 10000, 20000].map((preset) => (
+            {[500, 2000, 10000, 50000, 100000].map((preset) => (
               <button
                 key={preset}
                 type="button"
@@ -1072,6 +1174,37 @@ function WithdrawPage() {
           </div>
         </div>
 
+        {loadingFeeStatus && (
+          <div className="flex items-center gap-2 rounded-xl border border-border bg-secondary/40 px-3.5 py-2.5 text-xs text-muted-foreground">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-primary shrink-0" />
+            <span>
+              Getting withdrawal charges, daily limit usage, and free-slot
+              eligibility...
+            </span>
+          </div>
+        )}
+
+        {!loadingFeeStatus && feeStatusError && (
+          <div
+            role="alert"
+            className="flex items-start justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200"
+          >
+            <div className="space-y-0.5">
+              <p className="font-semibold text-amber-300">
+                Could not confirm fee &amp; daily limit status
+              </p>
+              <p className="text-amber-100/90">{feeStatusError}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void loadWithdrawalHistory()}
+              className="shrink-0 rounded-lg border border-amber-400/40 bg-amber-500/20 px-2.5 py-1 text-[11px] font-semibold text-amber-200 hover:bg-amber-500/30 transition"
+            >
+              Retry
+            </button>
+          </div>
+        )}
+
         <div className="space-y-1.5 rounded-xl border border-border bg-secondary/30 p-3.5 text-xs">
           <div className="flex justify-between text-muted-foreground">
             <span>Withdrawal Amount</span>
@@ -1082,26 +1215,36 @@ function WithdrawPage() {
           <div className="flex justify-between text-muted-foreground">
             <span>VevuPay Service Fee</span>
             <span className="font-semibold text-foreground">
-              {formatNgn(breakdown.vevupayFee)}
+              {loadingFeeStatus
+                ? "Fetching..."
+                : formatNgn(breakdown.vevupayFee)}
             </span>
           </div>
           <div className="flex justify-between text-muted-foreground">
             <span>Paystack Transfer Fee</span>
             <span className="font-semibold text-foreground">
-              {breakdown.isFreeWithdrawal
-                ? `${formatNgn(0)} (Covered)`
-                : formatNgn(breakdown.paystackFee)}
+              {loadingFeeStatus
+                ? "Fetching..."
+                : breakdown.isFreeWithdrawal
+                  ? `${formatNgn(0)} (Covered)`
+                  : formatNgn(breakdown.paystackFee)}
             </span>
           </div>
           <div className="flex justify-between text-muted-foreground">
             <span>Stamp Duty</span>
             <span className="font-semibold text-foreground">
-              {formatNgn(breakdown.stampDuty)}
+              {loadingFeeStatus
+                ? "Fetching..."
+                : formatNgn(breakdown.stampDuty)}
             </span>
           </div>
           <div className="flex justify-between border-t border-border pt-2 text-sm font-bold">
             <span>Total Wallet Debit</span>
-            <span className="text-primary">{formatNgn(estimatedTotalDebit)}</span>
+            <span className="text-primary">
+              {loadingFeeStatus
+                ? "Fetching..."
+                : formatNgn(estimatedTotalDebit)}
+            </span>
           </div>
         </div>
 
@@ -1117,14 +1260,22 @@ function WithdrawPage() {
         <button
           type="submit"
           disabled={
+            loadingFeeStatus ||
             checkingPinStatus ||
             !selectedBeneficiary ||
             numericAmount < MIN_WITHDRAWAL ||
+            numericAmount > MAX_WITHDRAWAL ||
+            exceedsDailyLimit ||
             estimatedTotalDebit > walletBalance
           }
           className="btn-primary w-full py-3 text-sm font-bold disabled:opacity-50"
         >
-          {checkingPinStatus ? (
+          {loadingFeeStatus ? (
+            <span className="inline-flex items-center justify-center gap-2">
+              <Loader2 className="h-4 w-4 animate-spin" />
+              Fetching charges...
+            </span>
+          ) : checkingPinStatus ? (
             <span className="inline-flex items-center justify-center gap-2">
               <Loader2 className="h-4 w-4 animate-spin" />
               Checking PIN status...
