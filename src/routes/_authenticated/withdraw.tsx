@@ -79,6 +79,62 @@ async function withTimeout<T>(
   }
 }
 
+async function getEdgeErrorMessage(
+  error: any,
+  data: any,
+  fallback = "Request failed. Please try again.",
+): Promise<string> {
+  if (typeof data?.error === "string" && data.error.trim()) {
+    return data.error.trim();
+  }
+
+  const ctx = error?.context;
+  if (ctx) {
+    try {
+      const clone = typeof ctx.clone === "function" ? ctx.clone() : ctx;
+      if (typeof clone.json === "function") {
+        const parsed = await clone.json();
+        if (typeof parsed?.error === "string" && parsed.error.trim()) {
+          return parsed.error.trim();
+        }
+        if (typeof parsed?.message === "string" && parsed.message.trim()) {
+          return parsed.message.trim();
+        }
+      }
+    } catch {
+      // Fall back to text parsing below
+    }
+
+    try {
+      const clone = typeof ctx.clone === "function" ? ctx.clone() : ctx;
+      if (typeof clone.text === "function") {
+        const rawText = await clone.text();
+        if (rawText) {
+          try {
+            const parsed = JSON.parse(rawText);
+            if (typeof parsed?.error === "string" && parsed.error.trim()) {
+              return parsed.error.trim();
+            }
+          } catch {
+            const trimmed = rawText.trim();
+            if (trimmed && !trimmed.startsWith("<")) {
+              return trimmed;
+            }
+          }
+        }
+      }
+    } catch {
+      // Ignore response stream errors
+    }
+  }
+
+  if (typeof error?.message === "string" && error.message.trim()) {
+    return error.message.trim();
+  }
+
+  return fallback;
+}
+
 export function getLagosCalendarDate(date = new Date()): string {
   return new Intl.DateTimeFormat("en-CA", {
     timeZone: "Africa/Lagos",
@@ -269,7 +325,6 @@ function WithdrawPage() {
     [numericAmount, hasUsedDailyFreeSlotToday],
   );
 
-  const estimatedFee = breakdown.totalFees;
   const estimatedTotalDebit = breakdown.totalDebit;
 
   const selectedBeneficiary = useMemo(
@@ -429,7 +484,9 @@ function WithdrawPage() {
         return getLagosCalendarDate(new Date(row.created_at)) === lagosToday;
       });
 
-      const usedTodayFreeSlot = todayActiveRows.length > 0;
+      const usedTodayFreeSlot = todayActiveRows.some(
+        (row) => Number(row.amount || 0) < 2001,
+      );
       const spentToday = todayActiveRows.reduce(
         (sum, row) => sum + Number(row.amount || 0),
         0,
@@ -541,11 +598,12 @@ function WithdrawPage() {
       );
 
       if (error || !data?.success || !data?.accountName) {
-        throw new Error(
-          data?.error ||
-            error?.message ||
-            "Could not verify account details.",
+        const msg = await getEdgeErrorMessage(
+          error,
+          data,
+          "Could not verify account details.",
         );
+        throw new Error(msg);
       }
 
       setResolvedPreview({
@@ -591,11 +649,12 @@ function WithdrawPage() {
       );
 
       if (error || !data?.success || !data?.beneficiary) {
-        throw new Error(
-          data?.error ||
-            error?.message ||
-            "Unable to save verified bank account.",
+        const msg = await getEdgeErrorMessage(
+          error,
+          data,
+          "Unable to save verified bank account.",
         );
+        throw new Error(msg);
       }
 
       if (data.lockedAccountName) {
@@ -693,11 +752,14 @@ function WithdrawPage() {
       );
 
       if (error || !data?.success) {
-        const msg =
-          data?.error || error?.message || "Withdrawal could not be completed.";
+        const msg = await getEdgeErrorMessage(
+          error,
+          data,
+          "Withdrawal could not be completed.",
+        );
         if (
-          msg.toLowerCase().includes("set up your pin") ||
-          msg.toLowerCase().includes("no pin")
+          msg.toLowerCase().includes("set up your") &&
+          msg.toLowerCase().includes("pin")
         ) {
           setShowPinModal(false);
           setPin("");
