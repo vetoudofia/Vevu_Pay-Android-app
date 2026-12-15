@@ -1,3 +1,4 @@
+
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -37,6 +38,8 @@ interface Referral {
   first_purchase_paid: boolean;
   referredProfile?: ReferredProfile;
 }
+
+const REFERRAL_BASE_URL = "https://vevupay.name.ng/ref";
 
 export const Route = createFileRoute("/_authenticated/referrals")({
   head: () => ({ meta: [{ title: "Referrals — VevuPay" }] }),
@@ -152,10 +155,10 @@ function ReferralsPage() {
 
   const code = profile?.referral_code || "—";
 
-  const link =
-    typeof window !== "undefined"
-      ? `${window.location.origin}/auth?ref=${code}`
-      : "";
+  // Permanent referral URL. Its destination can be changed centrally later.
+  const link = profile?.referral_code
+    ? `${REFERRAL_BASE_URL}/${encodeURIComponent(profile.referral_code)}`
+    : "";
 
   const allReferrals = referralsData?.all ?? [];
 
@@ -177,12 +180,24 @@ function ReferralsPage() {
 🎁 Get a ₦30 signup bonus when you register.
 ✨ Enjoy 5% cashback on your first qualifying purchase of ₦200 or more.
 
-Use my referral code: ${code}
+Don't forget to sign up with my referral code: ${code}
 
-Sign up here: ${link}`;
+🔗 Use my referral link:
+${link}
+
+Let's enjoy convenient payments together! 🚀`;
+
+  const copy = async (text: string, message = "Copied!") => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(message);
+    } catch {
+      toast.error("Unable to copy. Please try again.");
+    }
+  };
 
   const share = async () => {
-    if (!profile?.referral_code) return;
+    if (!profile?.referral_code || !link) return;
 
     const messageText = getShareMessage();
 
@@ -201,7 +216,7 @@ Sign up here: ${link}`;
   };
 
   const shareViaWhatsApp = () => {
-    if (!profile?.referral_code) return;
+    if (!profile?.referral_code || !link) return;
 
     const messageText = getShareMessage();
 
@@ -210,15 +225,6 @@ Sign up here: ${link}`;
       "_blank",
       "noopener,noreferrer"
     );
-  };
-
-  const copy = async (text: string, message = "Copied!") => {
-    try {
-      await navigator.clipboard.writeText(text);
-      toast.success(message);
-    } catch {
-      toast.error("Unable to copy. Please try again.");
-    }
   };
 
   const refreshData = async () => {
@@ -317,7 +323,8 @@ Sign up here: ${link}`;
           <div className="mt-6 flex flex-wrap gap-2">
             <button
               onClick={share}
-              className="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-semibold text-gray-900 shadow transition hover:bg-white/90"
+              disabled={!profile?.referral_code}
+              className="inline-flex items-center gap-2 rounded-full bg-white px-4 py-2 text-sm font-semibold text-gray-900 shadow transition hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Share2 className="h-4 w-4" />
               Share invite
@@ -325,7 +332,8 @@ Sign up here: ${link}`;
 
             <button
               onClick={() => copy(link, "Referral link copied!")}
-              className="inline-flex items-center gap-2 rounded-full bg-black/20 px-4 py-2 text-sm font-semibold backdrop-blur transition hover:bg-black/30"
+              disabled={!link}
+              className="inline-flex items-center gap-2 rounded-full bg-black/20 px-4 py-2 text-sm font-semibold backdrop-blur transition hover:bg-black/30 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <Copy className="h-4 w-4" />
               Copy link
@@ -333,7 +341,8 @@ Sign up here: ${link}`;
 
             <button
               onClick={shareViaWhatsApp}
-              className="inline-flex items-center gap-2 rounded-full bg-green-500 px-4 py-2 text-sm font-semibold text-white shadow transition hover:bg-green-600"
+              disabled={!profile?.referral_code}
+              className="inline-flex items-center gap-2 rounded-full bg-green-500 px-4 py-2 text-sm font-semibold text-white shadow transition hover:bg-green-600 disabled:cursor-not-allowed disabled:opacity-50"
             >
               <MessageCircle className="h-4 w-4" />
               WhatsApp
