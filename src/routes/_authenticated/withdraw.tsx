@@ -1,1199 +1,578 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  Building2,
-  CheckCircle2,
-  Plus,
-  Search,
-  ShieldCheck,
-  ShieldAlert,
-  Wallet,
-  ArrowUpRight,
-  Lock,
-  KeyRound,
-  X,
-  Loader2,
-  AlertCircle,
-  Clock,
-  RefreshCw,
-} from "lucide-react";
-import { toast } from "sonner";
-import { useAuth } from "@/hooks/use-auth";
-import { supabase } from "@/lib/supabase";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createFileRoute } from "@tanstack/react-router";
+import { supabase } from "@/lib/supabase"; // adjust import path if needed
 
 export const Route = createFileRoute("/_authenticated/withdraw")({
-  head: () => ({ meta: [{ title: "Withdraw — VevuPay" }] }),
   component: WithdrawPage,
 });
 
-interface PaystackBank {
-  code: string;
-  name: string;
-  slug?: string;
-}
-
-interface BeneficiaryRow {
+interface Beneficiary {
   id: string;
   bank_code: string;
   bank_name: string;
   account_number: string;
   account_name: string;
-  last_used_at: string | null;
-  created_at: string;
+  is_verified?: boolean;
 }
 
-interface WithdrawalRow {
-  id: string;
+interface WithdrawalReceipt {
   reference: string;
+  transferCode: string | null;
+  status: string;
   amount: number;
   fee: number;
-  total_debit: number;
-  bank_name: string;
-  account_number: string;
-  account_name: string;
-  status: "pending" | "processing" | "completed" | "failed" | "reversed";
-  failure_reason: string | null;
-  created_at: string;
+  vevupayFee: number;
+  paystackFee: number;
+  absorbedPaystackFee: number;
+  stampDuty: number;
+  isFreeWithdrawal: boolean;
+  totalDebit: number;
+  balanceBefore: number;
+  balanceAfter: number;
+  beneficiary: Beneficiary;
 }
 
-const ACTIVE_SESSION_STORAGE_KEY = "vevupay_active_session_id";
-const MIN_WITHDRAWAL = 500;
-const MAX_WITHDRAWAL = 1_000_000;
-
-function estimateFeeNgn(amount: number): number {
-  if (!Number.isFinite(amount) || amount <= 0) return 0;
-  if (amount <= 5_000) return 25;
-  if (amount <= 50_000) return 50;
-  return 100;
+export function getLagosCalendarDate(date = new Date()): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Africa/Lagos",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(date);
 }
 
-function formatNgn(value: number): string {
-  return new Intl.NumberFormat("en-NG", {
-    style: "currency",
-    currency: "NGN",
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  }).format(Number.isFinite(value) ? value : 0);
+export function getPaystackTransferFee(amount: number): number {
+  if (amount <= 5000) return 10;
+  if (amount <= 50000) return 25;
+  return 50;
 }
 
-function formatDateTime(iso: string): string {
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return "—";
-  return new Intl.DateTimeFormat("en-NG", {
-    dateStyle: "medium",
-    timeStyle: "short",
-  }).format(d);
+export function getVevuPayServiceFee(amount: number): number {
+  const raw = Math.round(amount * 0.005 * 100) / 100;
+  return Math.min(200, Math.max(10, raw));
 }
 
-function getLocalActiveSessionId(): string | undefined {
-  try {
-    return localStorage.getItem(ACTIVE_SESSION_STORAGE_KEY)?.trim() || undefined;
-  } catch {
-    return undefined;
+export function getStampDuty(amount: number): number {
+  return amount >= 10000 ? 50 : 0;
+}
+
+export function calculateWithdrawalBreakdown(params: {
+  amount: number;
+  hasUsedDailyFreeSlotToday: boolean;
+}) {
+  const amount = Math.max(0, Math.round(params.amount * 100) / 100);
+  const providerTransferCost = getPaystackTransferFee(amount);
+  const qualifiesForFree =
+    !params.hasUsedDailyFreeSlotToday && amount >= 50 && amount < 2001;
+
+  if (qualifiesForFree) {
+    return {
+      amount,
+      isFreeWithdrawal: true,
+      vevupayFee: 0,
+      paystackFee: 0,
+      absorbedPaystackFee: providerTransferCost,
+      stampDuty: 0,
+      totalFees: 0,
+      totalDebit: amount,
+      bankReceives: amount,
+    };
   }
+
+  const vevupayFee = getVevuPayServiceFee(amount);
+  const paystackFee = providerTransferCost;
+  const stampDuty = getStampDuty(amount);
+  const totalFees =
+    Math.round((vevupayFee + paystackFee + stampDuty) * 100) / 100;
+  const totalDebit = Math.round((amount + totalFees) * 100) / 100;
+
+  return {
+    amount,
+    isFreeWithdrawal: false,
+    vevupayFee,
+    paystackFee,
+    absorbedPaystackFee: 0,
+    stampDuty,
+    totalFees,
+    totalDebit,
+    bankReceives: amount,
+  };
+}
+
+export function formatNgn(value: number): string {
+  const hasCents = Math.abs(value % 1) > 0;
+  return `₦${value.toLocaleString("en-NG", {
+    minimumFractionDigits: hasCents ? 2 : 0,
+    maximumFractionDigits: 2,
+  })}`;
 }
 
 function WithdrawPage() {
-  const navigate = useNavigate();
-  const { user } = useAuth();
-
   const [walletBalance, setWalletBalance] = useState<number>(0);
-  const [loadingBalance, setLoadingBalance] = useState(true);
-
-  const [lockedAccountName, setLockedAccountName] = useState<string | null>(
-    null,
-  );
-  const [loadingProfileLock, setLoadingProfileLock] = useState(true);
-
-  const [hasPin, setHasPin] = useState<boolean | null>(null);
-  const [checkingPinStatus, setCheckingPinStatus] = useState(false);
-  const [pinSetupPromptOpen, setPinSetupPromptOpen] = useState(false);
-
-  const [beneficiaries, setBeneficiaries] = useState<BeneficiaryRow[]>([]);
-  const [loadingBeneficiaries, setLoadingBeneficiaries] = useState(true);
+  const [beneficiaries, setBeneficiaries] = useState<Beneficiary[]>([]);
   const [selectedBeneficiaryId, setSelectedBeneficiaryId] = useState<string>("");
+  const [hasUsedDailyFreeSlotToday, setHasUsedDailyFreeSlotToday] =
+    useState<boolean>(false);
+  const [isLoadingAccount, setIsLoadingAccount] = useState<boolean>(true);
 
-  // Add / Verify Bank Account states
-  const [showAddAccount, setShowAddAccount] = useState(false);
-  const [banks, setBanks] = useState<PaystackBank[]>([]);
-  const [loadingBanks, setLoadingBanks] = useState(false);
-  const [bankSearch, setBankSearch] = useState("");
-  const [selectedBankCode, setSelectedBankCode] = useState("");
-  const [accountNumber, setAccountNumber] = useState("");
-  const [resolvingAccount, setResolvingAccount] = useState(false);
-  const [savingBeneficiary, setSavingBeneficiary] = useState(false);
-  const [acknowledgedNameLock, setAcknowledgedNameLock] = useState(false);
-  const [resolvedPreview, setResolvedPreview] = useState<{
-    isFirstTimeLock: boolean;
-    bankCode: string;
-    bankName: string;
-    accountNumber: string;
-    accountName: string;
-  } | null>(null);
-  const [accountError, setAccountError] = useState<string | null>(null);
-
-  // Withdrawal Amount + 6-Digit PIN Modal states
   const [amountInput, setAmountInput] = useState("");
-  const [showPinModal, setShowPinModal] = useState(false);
   const [pin, setPin] = useState("");
-  const [submittingWithdrawal, setSubmittingWithdrawal] = useState(false);
-  const [withdrawalError, setWithdrawalError] = useState<string | null>(null);
-  const pinInputRef = useRef<HTMLInputElement>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<WithdrawalReceipt | null>(null);
 
-  // Withdrawal History
-  const [withdrawals, setWithdrawals] = useState<WithdrawalRow[]>([]);
-  const [loadingHistory, setLoadingHistory] = useState(true);
+  const pinInputRef = useRef<HTMLInputElement | null>(null);
 
-  const numericAmount = useMemo(() => {
-    const cleaned = amountInput.replace(/,/g, "").trim();
-    const parsed = Number(cleaned);
-    return Number.isFinite(parsed) ? parsed : 0;
-  }, [amountInput]);
+  useEffect(() => {
+    let active = true;
 
-  const estimatedFee = useMemo(
-    () => (numericAmount >= MIN_WITHDRAWAL ? estimateFeeNgn(numericAmount) : 0),
-    [numericAmount],
-  );
+    async function loadWithdrawalContext() {
+      setIsLoadingAccount(true);
+      try {
+        const {
+          data: { user },
+        } = await supabase.auth.getUser();
+        if (!user || !active) return;
 
-  const estimatedTotalDebit = useMemo(
-    () => (numericAmount >= MIN_WITHDRAWAL ? numericAmount + estimatedFee : 0),
-    [numericAmount, estimatedFee],
-  );
+        const lagosToday = getLagosCalendarDate();
+
+        const [{ data: walletRow }, { data: benRows }, { data: wdRows }] =
+          await Promise.all([
+            supabase
+              .from("wallets")
+              .select("balance")
+              .eq("profile_id", user.id)
+              .maybeSingle(),
+            supabase
+              .from("withdrawal_beneficiaries")
+              .select(
+                "id, bank_code, bank_name, account_number, account_name, is_verified",
+              )
+              .eq("user_id", user.id)
+              .order("created_at", { ascending: false }),
+            supabase
+              .from("withdrawals")
+              .select("id, status, lagos_day, created_at")
+              .eq("user_id", user.id)
+              .in("status", ["completed", "processing", "pending", "reversed"]),
+          ]);
+
+        if (!active) return;
+
+        setWalletBalance(Number(walletRow?.balance ?? 0));
+
+        const list = (benRows ?? []) as Beneficiary[];
+        setBeneficiaries(list);
+        if (list.length > 0) {
+          setSelectedBeneficiaryId((prev) => prev || list[0].id);
+        }
+
+        const usedToday = (wdRows ?? []).some((row) => {
+          const day =
+            row.lagos_day ?? getLagosCalendarDate(new Date(row.created_at));
+          return day === lagosToday;
+        });
+        setHasUsedDailyFreeSlotToday(usedToday);
+      } catch (err: any) {
+        if (active) {
+          setErrorMessage(
+            err?.message || "Unable to load withdrawal account details.",
+          );
+        }
+      } finally {
+        if (active) setIsLoadingAccount(false);
+      }
+    }
+
+    loadWithdrawalContext();
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const selectedBeneficiary = useMemo(
-    () => beneficiaries.find((b) => b.id === selectedBeneficiaryId) || null,
+    () =>
+      beneficiaries.find((b) => b.id === selectedBeneficiaryId) ?? null,
     [beneficiaries, selectedBeneficiaryId],
   );
 
-  const filteredBanks = useMemo(() => {
-    const q = bankSearch.trim().toLowerCase();
-    if (!q) return banks;
-    return banks.filter(
-      (b) => b.name.toLowerCase().includes(q) || b.code.toLowerCase().includes(q),
-    );
-  }, [banks, bankSearch]);
+  const parsedAmount = Number(amountInput);
+  const isValidAmount =
+    Number.isFinite(parsedAmount) &&
+    parsedAmount >= 500 &&
+    parsedAmount <= 500000;
 
-  const checkUserHasPin = useCallback(async (): Promise<boolean | null> => {
-    if (!user) return null;
-    setCheckingPinStatus(true);
-    try {
-      const { data, error } = await supabase.functions.invoke(
-        "get-transaction-pin-status",
-        { body: {} },
-      );
-      if (!error && typeof data?.hasPin === "boolean") {
-        setHasPin(data.hasPin);
-        return data.hasPin;
-      }
-      return hasPin;
-    } catch {
-      return hasPin;
-    } finally {
-      setCheckingPinStatus(false);
+  const breakdown = useMemo(
+    () =>
+      calculateWithdrawalBreakdown({
+        amount: isValidAmount ? parsedAmount : 0,
+        hasUsedDailyFreeSlotToday,
+      }),
+    [isValidAmount, parsedAmount, hasUsedDailyFreeSlotToday],
+  );
+
+  const hasInsufficientBalance =
+    isValidAmount && walletBalance < breakdown.totalDebit;
+
+  function dismissKeyboard() {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && typeof active.blur === "function") {
+      active.blur();
     }
-  }, [user, hasPin]);
+    pinInputRef.current?.blur();
+  }
 
-  const loadLockedProfileName = useCallback(async () => {
-    if (!user) return;
-    setLoadingProfileLock(true);
-    try {
-      const { data, error } = await supabase
-        .from("profiles")
-        .select("verified_withdrawal_account_name")
-        .eq("id", user.id)
-        .maybeSingle();
-
-      if (error) throw error;
-      const locked =
-        typeof data?.verified_withdrawal_account_name === "string" &&
-        data.verified_withdrawal_account_name.trim()
-          ? data.verified_withdrawal_account_name.trim()
-          : null;
-      setLockedAccountName(locked);
-    } catch (err: any) {
-      console.error("Failed to load withdrawal name lock:", err?.message);
-    } finally {
-      setLoadingProfileLock(false);
-    }
-  }, [user]);
-
-  const loadWalletBalance = useCallback(async () => {
-    if (!user) return;
-    setLoadingBalance(true);
-    try {
-      const { data, error } = await supabase
-        .from("wallets")
-        .select("balance")
-        .eq("user_id", user.id)
-        .maybeSingle();
-
-      if (error) throw error;
-      setWalletBalance(Number(data?.balance ?? 0));
-    } catch (err: any) {
-      toast.error(err?.message || "Failed to load wallet balance.");
-    } finally {
-      setLoadingBalance(false);
-    }
-  }, [user]);
-
-  const loadBeneficiaries = useCallback(async () => {
-    if (!user) return;
-    setLoadingBeneficiaries(true);
-    try {
-      const { data, error } = await supabase
-        .from("withdrawal_beneficiaries")
-        .select(
-          "id, bank_code, bank_name, account_number, account_name, last_used_at, created_at",
-        )
-        .eq("user_id", user.id)
-        .order("last_used_at", { ascending: false, nullsFirst: false })
-        .order("created_at", { ascending: false });
-
-      if (error) throw error;
-      const rows = (data ?? []) as BeneficiaryRow[];
-      setBeneficiaries(rows);
-
-      if (rows.length > 0) {
-        setSelectedBeneficiaryId((prev) =>
-          rows.some((r) => r.id === prev) ? prev : rows[0].id,
-        );
-        setShowAddAccount(false);
-      } else {
-        setShowAddAccount(true);
-      }
-    } catch (err: any) {
-      toast.error(err?.message || "Failed to load saved bank accounts.");
-    } finally {
-      setLoadingBeneficiaries(false);
-    }
-  }, [user]);
-
-  const loadWithdrawalHistory = useCallback(async () => {
-    if (!user) return;
-    setLoadingHistory(true);
-    try {
-      const { data, error } = await supabase
-        .from("withdrawals")
-        .select(
-          "id, reference, amount, fee, total_debit, bank_name, account_number, account_name, status, failure_reason, created_at",
-        )
-        .eq("user_id", user.id)
-        .order("created_at", { ascending: false })
-        .limit(20);
-
-      if (error) throw error;
-      setWithdrawals((data ?? []) as WithdrawalRow[]);
-    } catch (err: any) {
-      toast.error(err?.message || "Failed to load withdrawal history.");
-    } finally {
-      setLoadingHistory(false);
-    }
-  }, [user]);
-
-  const loadBanks = useCallback(async () => {
-    if (banks.length > 0 || loadingBanks) return;
-    setLoadingBanks(true);
-    try {
-      const res = await fetch(
-        "https://api.paystack.co/bank?currency=NGN&perPage=100",
-      );
-      const json = await res.json();
-      if (!res.ok || !Array.isArray(json?.data)) {
-        throw new Error("Could not load Nigerian banks list.");
-      }
-
-      const deduped = new Map<string, PaystackBank>();
-      for (const item of json.data) {
-        if (item?.active === false) continue;
-        const code = String(item?.code || "").trim();
-        const name = String(item?.name || "").trim();
-        if (code && name && !deduped.has(code)) {
-          deduped.set(code, { code, name, slug: item?.slug });
-        }
-      }
-
-      const list = Array.from(deduped.values()).sort((a, b) =>
-        a.name.localeCompare(b.name),
-      );
-      setBanks(list);
-    } catch (err: any) {
-      toast.error(err?.message || "Unable to fetch bank list.");
-    } finally {
-      setLoadingBanks(false);
-    }
-  }, [banks.length, loadingBanks]);
-
-  useEffect(() => {
-    if (!user) return;
-    void checkUserHasPin();
-    void loadLockedProfileName();
-    void loadWalletBalance();
-    void loadBeneficiaries();
-    void loadWithdrawalHistory();
-  }, [
-    user,
-    checkUserHasPin,
-    loadLockedProfileName,
-    loadWalletBalance,
-    loadBeneficiaries,
-    loadWithdrawalHistory,
-  ]);
-
-  useEffect(() => {
-    if (showAddAccount) {
-      void loadBanks();
-    }
-  }, [showAddAccount, loadBanks]);
-
-  const handleResolveAccount = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setAccountError(null);
-    setResolvedPreview(null);
-    setAcknowledgedNameLock(false);
-
-    const bankObj = banks.find((b) => b.code === selectedBankCode);
-    const cleanAccount = accountNumber.replace(/\D/g, "").trim();
-
-    if (!selectedBankCode || !bankObj) {
-      setAccountError("Please select your bank.");
-      return;
-    }
-    if (!/^\d{10}$/.test(cleanAccount)) {
-      setAccountError("Enter a valid 10-digit account number.");
-      return;
-    }
-
-    setResolvingAccount(true);
-    try {
-      const { data, error } = await supabase.functions.invoke(
-        "resolve-withdrawal-account",
-        {
-          body: {
-            action: "resolve",
-            bankCode: bankObj.code,
-            bankName: bankObj.name,
-            accountNumber: cleanAccount,
-          },
-        },
-      );
-
-      if (error || !data?.success || !data?.accountName) {
-        throw new Error(
-          data?.error ||
-            error?.message ||
-            "Could not verify account details.",
-        );
-      }
-
-      setResolvedPreview({
-        isFirstTimeLock: Boolean(data.isFirstTimeLock),
-        bankCode: bankObj.code,
-        bankName: bankObj.name,
-        accountNumber: cleanAccount,
-        accountName: String(data.accountName).trim(),
-      });
-    } catch (err: any) {
-      setAccountError(err?.message || "Account verification failed.");
-    } finally {
-      setResolvingAccount(false);
-    }
-  };
-
-  const handleConfirmAndSaveBeneficiary = async () => {
-    if (!resolvedPreview || savingBeneficiary) return;
-    if (resolvedPreview.isFirstTimeLock && !acknowledgedNameLock) {
-      setAccountError(
-        "Please tick the confirmation box to lock this account name as your permanent withdrawal identity.",
-      );
-      return;
-    }
-
-    setAccountError(null);
-    setSavingBeneficiary(true);
-
-    try {
-      const { data, error } = await supabase.functions.invoke(
-        "resolve-withdrawal-account",
-        {
-          body: {
-            action: "confirm_and_save",
-            bankCode: resolvedPreview.bankCode,
-            bankName: resolvedPreview.bankName,
-            accountNumber: resolvedPreview.accountNumber,
-            acknowledgedNameLock: resolvedPreview.isFirstTimeLock
-              ? acknowledgedNameLock
-              : true,
-          },
-        },
-      );
-
-      if (error || !data?.success || !data?.beneficiary) {
-        throw new Error(
-          data?.error ||
-            error?.message ||
-            "Unable to save verified bank account.",
-        );
-      }
-
-      if (data.lockedAccountName) {
-        setLockedAccountName(String(data.lockedAccountName));
-      }
-
-      toast.success(
-        resolvedPreview.isFirstTimeLock
-          ? `Withdrawal identity locked to ${resolvedPreview.accountName}!`
-          : "Bank account verified and saved!",
-      );
-      await loadBeneficiaries();
-      setSelectedBeneficiaryId(data.beneficiary.id);
-      setResolvedPreview(null);
-      setAcknowledgedNameLock(false);
-      setAccountNumber("");
-      setSelectedBankCode("");
-      setShowAddAccount(false);
-    } catch (err: any) {
-      setAccountError(err?.message || "Failed to save bank account.");
-    } finally {
-      setSavingBeneficiary(false);
-    }
-  };
-
-  const handleOpenPinModal = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setWithdrawalError(null);
+  async function handleConfirmWithdrawal(overridePin?: string) {
+    const pinToUse = (overridePin ?? pin).trim();
+    setErrorMessage(null);
 
     if (!selectedBeneficiary) {
-      setWithdrawalError("Select or add a verified bank account first.");
+      setErrorMessage("Please select a saved bank account.");
       return;
     }
-    if (numericAmount < MIN_WITHDRAWAL || numericAmount > MAX_WITHDRAWAL) {
-      setWithdrawalError(
-        `Enter an amount between ${formatNgn(MIN_WITHDRAWAL)} and ${formatNgn(MAX_WITHDRAWAL)}.`,
+
+    if (!isValidAmount) {
+      setErrorMessage("Enter a withdrawal amount between ₦500 and ₦500,000.");
+      return;
+    }
+
+    if (hasInsufficientBalance) {
+      setErrorMessage(
+        `Insufficient wallet balance. Need ${formatNgn(breakdown.totalDebit)} including fees.`,
       );
       return;
     }
-    if (estimatedTotalDebit > walletBalance) {
-      setWithdrawalError(
-        `Insufficient balance. You need ${formatNgn(estimatedTotalDebit)} (including fee).`,
-      );
+
+    if (!/^\d{6}$/.test(pinToUse)) {
+      setErrorMessage("Enter your 6-digit transaction PIN.");
       return;
     }
 
-    const pinExists = await checkUserHasPin();
-    if (pinExists === false) {
-      setPinSetupPromptOpen(true);
-      return;
-    }
-
-    setPin("");
-    setShowPinModal(true);
-  };
-
-  const handleConfirmWithdrawalWithPin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!selectedBeneficiary || submittingWithdrawal) return;
-
-    if (!/^\d{6}$/.test(pin.trim())) {
-      setWithdrawalError("PIN must be exactly 6 digits.");
-      return;
-    }
-
-    setWithdrawalError(null);
-    setSubmittingWithdrawal(true);
+    dismissKeyboard();
+    setIsSubmitting(true);
 
     try {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+
+      if (!session?.access_token) {
+        throw new Error("Your session has expired. Please sign in again.");
+      }
+
       const { data, error } = await supabase.functions.invoke(
         "initiate-withdrawal",
         {
           body: {
             beneficiaryId: selectedBeneficiary.id,
-            amount: numericAmount,
-            pin: pin.trim(),
-            activeSessionId: getLocalActiveSessionId(),
+            amount: parsedAmount,
+            pin: pinToUse,
+          },
+          headers: {
+            Authorization: `Bearer ${session.access_token}`,
           },
         },
       );
 
-      if (error || !data?.success) {
-        const msg =
-          data?.error || error?.message || "Withdrawal could not be completed.";
-        if (
-          msg.toLowerCase().includes("set up your pin") ||
-          msg.toLowerCase().includes("no pin")
-        ) {
-          setShowPinModal(false);
-          setPin("");
-          setHasPin(false);
-          setPinSetupPromptOpen(true);
-          return;
-        }
-        throw new Error(msg);
+      if (error) {
+        throw new Error(error.message || "Unable to initiate withdrawal.");
       }
 
-      toast.success(
-        `Withdrawal of ${formatNgn(numericAmount)} submitted for processing!`,
-      );
-      setShowPinModal(false);
-      setPin("");
-      setAmountInput("");
-      await Promise.all([
-        loadWalletBalance(),
-        loadBeneficiaries(),
-        loadWithdrawalHistory(),
-      ]);
-    } catch (err: any) {
-      setPin("");
-      setWithdrawalError(err?.message || "Withdrawal failed.");
-    } finally {
-      setSubmittingWithdrawal(false);
-    }
-  };
+      if (!data?.success) {
+        throw new Error(data?.error || "Withdrawal failed. Please try again.");
+      }
 
-  const renderStatusBadge = (status: WithdrawalRow["status"]) => {
-    switch (status) {
-      case "completed":
-        return (
-          <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-400">
-            <CheckCircle2 className="h-3.5 w-3.5" />
-            Completed
-          </span>
-        );
-      case "processing":
-      case "pending":
-        return (
-          <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/15 px-2.5 py-0.5 text-xs font-semibold text-amber-400">
-            <Clock className="h-3.5 w-3.5" />
-            {status === "processing" ? "Processing" : "Pending"}
-          </span>
-        );
-      case "failed":
-      case "reversed":
-        return (
-          <span className="inline-flex items-center gap-1 rounded-full bg-destructive/15 px-2.5 py-0.5 text-xs font-semibold text-destructive">
-            <AlertCircle className="h-3.5 w-3.5" />
-            {status === "reversed" ? "Reversed & Refunded" : "Failed & Refunded"}
-          </span>
-        );
+      const nextBalance = Number(
+        data.balanceAfter ??
+          Math.max(0, walletBalance - Number(data.totalDebit)),
+      );
+      setWalletBalance(nextBalance);
+
+      if (data.isFreeWithdrawal || parsedAmount < 2001) {
+        setHasUsedDailyFreeSlotToday(true);
+      }
+
+      setReceipt({
+        reference: String(data.reference),
+        transferCode: data.transferCode ?? null,
+        status: String(data.status ?? "processing"),
+        amount: Number(data.amount ?? parsedAmount),
+        fee: Number(data.fee ?? 0),
+        vevupayFee: Number(data.vevupayFee ?? 0),
+        paystackFee: Number(data.paystackFee ?? 0),
+        absorbedPaystackFee: Number(data.absorbedPaystackFee ?? 0),
+        stampDuty: Number(data.stampDuty ?? 0),
+        isFreeWithdrawal: Boolean(data.isFreeWithdrawal),
+        totalDebit: Number(data.totalDebit ?? breakdown.totalDebit),
+        balanceBefore: Number(data.balanceBefore ?? walletBalance),
+        balanceAfter: nextBalance,
+        beneficiary: selectedBeneficiary,
+      });
+
+      setPin("");
+    } catch (err: any) {
+      setErrorMessage(err?.message || "Withdrawal failed. Please try again.");
+    } finally {
+      dismissKeyboard();
+      setIsSubmitting(false);
     }
-  };
+  }
+
+  function handlePinChange(e: React.ChangeEvent<HTMLInputElement>) {
+    const digitsOnly = e.target.value.replace(/\D/g, "").slice(0, 6);
+    setPin(digitsOnly);
+    if (errorMessage) setErrorMessage(null);
+
+    if (digitsOnly.length === 6) {
+      dismissKeyboard();
+    }
+  }
+
+  function handleResetForNewWithdrawal() {
+    setReceipt(null);
+    setAmountInput("");
+    setPin("");
+    setErrorMessage(null);
+  }
+
+  if (receipt) {
+    return (
+      <div className="mx-auto max-w-lg p-4 space-y-4 text-sm">
+        <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <h1 className="text-base font-semibold text-slate-900">
+              Withdrawal{" "}
+              {receipt.status === "completed" ? "Completed" : "Processing"}
+            </h1>
+            <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-xs font-medium text-amber-800 capitalize">
+              {receipt.status}
+            </span>
+          </div>
+
+          <div className="space-y-2 border-t border-slate-100 pt-3 text-slate-700">
+            <div className="flex justify-between gap-4">
+              <span>Beneficiary</span>
+              <span className="font-medium text-slate-900 text-right">
+                {receipt.beneficiary.account_name} ·{" "}
+                {receipt.beneficiary.bank_name}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span>Withdrawal amount</span>
+              <span>{formatNgn(receipt.amount)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span>VevuPay service fee</span>
+              <span>{formatNgn(receipt.vevupayFee)}</span>
+            </div>
+            <div className="flex justify-between">
+              <span>Paystack transfer fee</span>
+              <span>
+                {receipt.isFreeWithdrawal
+                  ? `${formatNgn(0)} (Covered by VevuPay)`
+                  : formatNgn(receipt.paystackFee)}
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span>Stamp duty</span>
+              <span>{formatNgn(receipt.stampDuty)}</span>
+            </div>
+            <div className="flex justify-between border-t border-slate-100 pt-2 font-semibold text-slate-900">
+              <span>Total wallet debit</span>
+              <span>{formatNgn(receipt.totalDebit)}</span>
+            </div>
+            <div className="flex justify-between text-xs text-slate-500">
+              <span>Reference</span>
+              <span className="font-mono">{receipt.reference}</span>
+            </div>
+            <div className="flex justify-between text-xs text-slate-500">
+              <span>Remaining wallet balance</span>
+              <span>{formatNgn(receipt.balanceAfter)}</span>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleResetForNewWithdrawal}
+            className="w-full rounded-xl bg-slate-900 py-2.5 text-sm font-medium text-white"
+          >
+            Make Another Withdrawal
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="mx-auto max-w-2xl space-y-6 px-4 py-6">
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold">Withdraw Funds</h1>
-          <p className="text-xs text-muted-foreground">
-            Send funds from your VevuPay wallet directly to your verified bank
-            account.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={() => {
-            void loadWalletBalance();
-            void loadWithdrawalHistory();
-          }}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-border bg-secondary/60 px-3 py-2 text-xs font-medium hover:border-primary transition"
-        >
-          <RefreshCw className="h-3.5 w-3.5" />
-          Refresh
-        </button>
+    <div className="mx-auto max-w-lg p-4 space-y-4">
+      <div className="flex items-center justify-between">
+        <h1 className="text-lg font-semibold text-slate-900">Withdraw Funds</h1>
+        <span className="text-xs font-medium text-slate-600">
+          Wallet: {formatNgn(walletBalance)}
+        </span>
       </div>
 
-      {/* UNMISSABLE FIRST-TIME WITHDRAWAL POLICY BANNER */}
-      {!loadingProfileLock && !lockedAccountName && (
+      {errorMessage && (
         <div
-          role="region"
-          aria-label="Important first-time withdrawal rule"
-          className="rounded-2xl border-2 border-amber-500 bg-amber-500/15 p-4 shadow-md"
+          role="alert"
+          className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
         >
-          <div className="flex items-start gap-3">
-            <div className="rounded-xl bg-amber-500 p-2 text-slate-950 shrink-0">
-              <ShieldAlert className="h-5 w-5" />
-            </div>
-            <div className="space-y-1.5">
-              <p className="text-sm font-extrabold uppercase tracking-wide text-amber-300">
-                Important — Read Before Your First Withdrawal
-              </p>
-              <p className="text-xs leading-relaxed text-foreground">
-                The <strong>Account Name</strong> on the first bank account you
-                verify will be permanently saved as your{" "}
-                <strong>Verified Withdrawal Identity</strong> on VevuPay.
-              </p>
-              <p className="text-xs leading-relaxed text-foreground">
-                Every future withdrawal—and any new bank account you add later—
-                <strong>must belong to that exact same Account Name</strong>.
-                Use a bank account registered in your own real name.
-              </p>
-            </div>
-          </div>
+          {errorMessage}
         </div>
       )}
 
-      {/* LOCKED VERIFIED WITHDRAWAL IDENTITY BADGE (ONCE SET) */}
-      {!loadingProfileLock && lockedAccountName && (
-        <div className="rounded-2xl border border-emerald-500/35 bg-emerald-500/10 p-3.5">
-          <div className="flex items-center gap-3">
-            <ShieldCheck className="h-5 w-5 shrink-0 text-emerald-400" />
-            <div className="min-w-0 flex-1 text-xs">
-              <p className="font-semibold text-emerald-300">
-                Locked Verified Withdrawal Name
-              </p>
-              <p className="truncate text-sm font-bold text-foreground">
-                {lockedAccountName}
-              </p>
-              <p className="text-[11px] text-muted-foreground">
-                All withdrawal accounts must match this verified account name.
-              </p>
-            </div>
-          </div>
+      {isSubmitting && (
+        <div className="rounded-xl border border-blue-200 bg-blue-50 px-3.5 py-2.5 text-xs font-medium text-blue-800">
+          Processing your withdrawal...
         </div>
       )}
 
-      {/* Wallet Balance Banner */}
-      <div className="surface flex items-center justify-between p-4">
-        <div className="flex items-center gap-3">
-          <div className="rounded-xl bg-primary/15 p-2.5 text-primary">
-            <Wallet className="h-5 w-5" />
-          </div>
+      {isLoadingAccount ? (
+        <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-xs text-slate-600">
+          Loading saved bank accounts...
+        </div>
+      ) : (
+        <>
           <div>
-            <p className="text-xs text-muted-foreground">
-              Available Wallet Balance
-            </p>
-            <p className="text-xl font-bold">
-              {loadingBalance ? "..." : formatNgn(walletBalance)}
-            </p>
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={() => navigate({ to: "/fund-wallet" })}
-          className="text-xs font-semibold text-primary hover:underline"
-        >
-          Fund Wallet
-        </button>
-      </div>
-
-      {/* Step 1: Saved Beneficiaries / Add Verified Bank Account */}
-      <div className="surface space-y-4 p-4 sm:p-5">
-        <div className="flex items-center justify-between gap-2">
-          <h2 className="flex items-center gap-2 text-base font-bold">
-            <Building2 className="h-4 w-4 text-primary" />
-            Destination Bank Account
-          </h2>
-          {beneficiaries.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                setAccountError(null);
-                setResolvedPreview(null);
-                setAcknowledgedNameLock(false);
-                setShowAddAccount((prev) => !prev);
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Saved Bank Account
+            </label>
+            <select
+              value={selectedBeneficiaryId}
+              onChange={(e) => {
+                setSelectedBeneficiaryId(e.target.value);
+                if (errorMessage) setErrorMessage(null);
               }}
-              className="inline-flex items-center gap-1 rounded-lg bg-primary/10 px-2.5 py-1.5 text-xs font-semibold text-primary hover:bg-primary/20 transition"
+              disabled={isSubmitting || beneficiaries.length === 0}
+              className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2.5 text-sm"
             >
-              <Plus className="h-3.5 w-3.5" />
-              {showAddAccount ? "Use Saved Account" : "Add Another Bank"}
-            </button>
-          )}
-        </div>
-
-        {!showAddAccount && (
-          <>
-            {loadingBeneficiaries ? (
-              <div className="flex justify-center py-6">
-                <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-              </div>
-            ) : beneficiaries.length === 0 ? (
-              <p className="rounded-xl border border-border bg-secondary/40 p-3.5 text-xs text-muted-foreground">
-                No verified bank accounts yet. Add your personal bank account
-                below to get started.
-              </p>
-            ) : (
-              <div className="space-y-2.5">
-                {beneficiaries.map((ben) => {
-                  const active = ben.id === selectedBeneficiaryId;
-                  return (
-                    <button
-                      key={ben.id}
-                      type="button"
-                      onClick={() => setSelectedBeneficiaryId(ben.id)}
-                      className={`w-full rounded-xl border p-3.5 text-left transition ${
-                        active
-                          ? "border-primary bg-primary/10"
-                          : "border-border bg-secondary/30 hover:border-primary/50"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-sm font-bold">
-                          {ben.account_name}
-                        </span>
-                        <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-400">
-                          <ShieldCheck className="h-3 w-3" />
-                          Verified
-                        </span>
-                      </div>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {ben.bank_name} ·{" "}
-                        <span className="font-mono">{ben.account_number}</span>
-                      </p>
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </>
-        )}
-
-        {showAddAccount && (
-          <div className="space-y-3.5 rounded-xl border border-border bg-secondary/30 p-4">
-            <form onSubmit={handleResolveAccount} className="space-y-3">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-muted-foreground">
-                  Search &amp; Select Bank
-                </label>
-                <div className="relative mb-2">
-                  <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-                  <input
-                    type="text"
-                    value={bankSearch}
-                    onChange={(e) => setBankSearch(e.target.value)}
-                    placeholder="Filter banks (e.g. Access, GTBank, Kuda, OPay)..."
-                    className="input-field pl-9 py-2 text-xs"
-                  />
-                </div>
-                <select
-                  value={selectedBankCode}
-                  onChange={(e) => {
-                    setSelectedBankCode(e.target.value);
-                    setResolvedPreview(null);
-                    setAcknowledgedNameLock(false);
-                  }}
-                  disabled={loadingBanks}
-                  className="input-field text-sm"
-                >
-                  <option value="">
-                    {loadingBanks ? "Loading banks..." : "Choose a bank"}
+              {beneficiaries.length === 0 ? (
+                <option value="">No saved bank account found</option>
+              ) : (
+                beneficiaries.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.account_name} — {b.bank_name} ({b.account_number})
                   </option>
-                  {filteredBanks.map((bank) => (
-                    <option key={bank.code} value={bank.code}>
-                      {bank.name}
-                    </option>
-                  ))}
-                </select>
-              </div>
+                ))
+              )}
+            </select>
+          </div>
 
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-muted-foreground">
-                  10-Digit Account Number
-                </label>
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={10}
-                  value={accountNumber}
-                  onChange={(e) => {
-                    setAccountNumber(e.target.value.replace(/\D/g, ""));
-                    setResolvedPreview(null);
-                    setAcknowledgedNameLock(false);
-                  }}
-                  placeholder="0123456789"
-                  className="input-field font-mono text-sm tracking-wider"
-                />
-              </div>
+          <div>
+            <label className="block text-xs font-medium text-slate-700 mb-1">
+              Amount (₦500 – ₦500,000)
+            </label>
+            <input
+              type="text"
+              inputMode="decimal"
+              value={amountInput}
+              onChange={(e) => {
+                const cleaned = e.target.value.replace(/[^0-9.]/g, "");
+                setAmountInput(cleaned);
+                if (errorMessage) setErrorMessage(null);
+              }}
+              placeholder="Enter amount (e.g. 20000)"
+              disabled={isSubmitting}
+              className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm"
+            />
+          </div>
 
-              <button
-                type="submit"
-                disabled={
-                  resolvingAccount ||
-                  !selectedBankCode ||
-                  accountNumber.length !== 10
-                }
-                className="btn-primary w-full py-2.5 text-sm disabled:opacity-50"
-              >
-                {resolvingAccount ? (
-                  <span className="inline-flex items-center gap-2">
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Verifying account name...
+          {isValidAmount && selectedBeneficiary && (
+            <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 space-y-3 text-sm">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-slate-900">
+                  Withdrawal Summary
+                </span>
+                {breakdown.isFreeWithdrawal ? (
+                  <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-800">
+                    Daily Free Withdrawal Applied
                   </span>
                 ) : (
-                  "Verify Account Name"
-                )}
-              </button>
-            </form>
-
-            {accountError && (
-              <div
-                role="alert"
-                className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive"
-              >
-                {accountError}
-              </div>
-            )}
-
-            {resolvedPreview && (
-              <div className="space-y-3.5 rounded-xl border-2 border-emerald-500/50 bg-emerald-500/10 p-4">
-                <div>
-                  <p className="text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
-                    Paystack Verified Account Name
-                  </p>
-                  <p className="mt-0.5 text-base font-extrabold text-foreground">
-                    {resolvedPreview.accountName}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    {resolvedPreview.bankName} ·{" "}
-                    <span className="font-mono">
-                      {resolvedPreview.accountNumber}
-                    </span>
-                  </p>
-                </div>
-
-                {resolvedPreview.isFirstTimeLock && (
-                  <div className="space-y-2.5 rounded-xl border border-amber-500/60 bg-amber-500/15 p-3">
-                    <p className="text-xs font-bold text-amber-300">
-                      Permanent Withdrawal Name Lock Notice
-                    </p>
-                    <p className="text-xs leading-relaxed text-foreground">
-                      Confirming this account permanently locks{" "}
-                      <strong>{resolvedPreview.accountName}</strong> as your
-                      verified withdrawal name. All future withdrawals and new
-                      beneficiaries must match this exact name.
-                    </p>
-                    <label className="flex cursor-pointer items-start gap-2.5 pt-1 text-xs font-medium text-foreground">
-                      <input
-                        type="checkbox"
-                        checked={acknowledgedNameLock}
-                        onChange={(e) =>
-                          setAcknowledgedNameLock(e.target.checked)
-                        }
-                        style={{ accentColor: "hsl(var(--primary))" }}
-                        className="mt-0.5 h-4 w-4 shrink-0 cursor-pointer rounded"
-                      />
-                      <span>
-                        I confirm that{" "}
-                        <strong>{resolvedPreview.accountName}</strong> is my
-                        account name and understand all future withdrawals must
-                        go to this same account name.
-                      </span>
-                    </label>
-                  </div>
-                )}
-
-                <button
-                  type="button"
-                  onClick={handleConfirmAndSaveBeneficiary}
-                  disabled={
-                    savingBeneficiary ||
-                    (resolvedPreview.isFirstTimeLock && !acknowledgedNameLock)
-                  }
-                  className="w-full rounded-xl bg-emerald-600 py-3 text-xs font-bold text-white transition hover:bg-emerald-500 disabled:opacity-50"
-                >
-                  {savingBeneficiary ? (
-                    <span className="inline-flex items-center justify-center gap-2">
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                      Saving &amp; locking verified name...
-                    </span>
-                  ) : resolvedPreview.isFirstTimeLock ? (
-                    "Confirm & Lock This Account Name"
-                  ) : (
-                    "Confirm & Save Bank Account"
-                  )}
-                </button>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
-      {/* Step 2: Withdrawal Amount & Fee Summary */}
-      <form
-        onSubmit={(e) => void handleOpenPinModal(e)}
-        className="surface space-y-4 p-4 sm:p-5"
-      >
-        <h2 className="flex items-center gap-2 text-base font-bold">
-          <ArrowUpRight className="h-4 w-4 text-primary" />
-          Withdrawal Amount
-        </h2>
-
-        <div>
-          <label className="mb-1 block text-xs font-semibold text-muted-foreground">
-            Amount to Withdraw (NGN)
-          </label>
-          <input
-            type="text"
-            inputMode="decimal"
-            value={amountInput}
-            onChange={(e) => setAmountInput(e.target.value)}
-            placeholder="5,000"
-            className="input-field text-lg font-bold"
-          />
-          <div className="mt-2 flex flex-wrap gap-2">
-            {[1000, 2000, 5000, 10000, 20000].map((preset) => (
-              <button
-                key={preset}
-                type="button"
-                onClick={() => setAmountInput(String(preset))}
-                className="rounded-lg border border-border bg-secondary/60 px-2.5 py-1 text-xs font-semibold hover:border-primary transition"
-              >
-                ₦{preset.toLocaleString()}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="space-y-1.5 rounded-xl border border-border bg-secondary/30 p-3.5 text-xs">
-          <div className="flex justify-between text-muted-foreground">
-            <span>Withdrawal Amount</span>
-            <span className="font-semibold text-foreground">
-              {formatNgn(numericAmount)}
-            </span>
-          </div>
-          <div className="flex justify-between text-muted-foreground">
-            <span>Transfer Fee</span>
-            <span className="font-semibold text-foreground">
-              {formatNgn(estimatedFee)}
-            </span>
-          </div>
-          <div className="flex justify-between border-t border-border pt-2 text-sm font-bold">
-            <span>Total Wallet Debit</span>
-            <span className="text-primary">{formatNgn(estimatedTotalDebit)}</span>
-          </div>
-        </div>
-
-        {withdrawalError && (
-          <div
-            role="alert"
-            className="rounded-lg border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive"
-          >
-            {withdrawalError}
-          </div>
-        )}
-
-        <button
-          type="submit"
-          disabled={
-            checkingPinStatus ||
-            !selectedBeneficiary ||
-            numericAmount < MIN_WITHDRAWAL ||
-            estimatedTotalDebit > walletBalance
-          }
-          className="btn-primary w-full py-3 text-sm font-bold disabled:opacity-50"
-        >
-          {checkingPinStatus ? (
-            <span className="inline-flex items-center justify-center gap-2">
-              <Loader2 className="h-4 w-4 animate-spin" />
-              Checking PIN status...
-            </span>
-          ) : (
-            "Continue to Transaction PIN"
-          )}
-        </button>
-      </form>
-
-      {/* Step 3: Withdrawal History */}
-      <div className="surface space-y-3 p-4 sm:p-5">
-        <h2 className="text-base font-bold">Recent Withdrawals</h2>
-
-        {loadingHistory ? (
-          <div className="flex justify-center py-6">
-            <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
-          </div>
-        ) : withdrawals.length === 0 ? (
-          <p className="rounded-xl border border-border bg-secondary/40 p-3.5 text-xs text-muted-foreground">
-            No withdrawals made yet.
-          </p>
-        ) : (
-          <ul className="divide-y divide-border rounded-xl border border-border">
-            {withdrawals.map((item) => (
-              <li key={item.id} className="space-y-1.5 p-3.5 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-bold">
-                    {formatNgn(item.amount)}
+                  <span className="rounded-full bg-slate-200 px-2.5 py-0.5 text-xs font-medium text-slate-700">
+                    Standard Charges
                   </span>
-                  {renderStatusBadge(item.status)}
-                </div>
-                <p className="text-muted-foreground">
-                  {item.bank_name} ·{" "}
-                  <span className="font-mono">{item.account_number}</span> (
-                  {item.account_name})
-                </p>
-                <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                  <span className="font-mono">Ref: {item.reference}</span>
-                  <span>{formatDateTime(item.created_at)}</span>
-                </div>
-                {item.failure_reason && item.status !== "completed" && (
-                  <p className="text-[11px] text-destructive">
-                    {item.failure_reason}
-                  </p>
                 )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+              </div>
 
-      {/* SET UP YOUR PIN FIRST PROMPT */}
-      {pinSetupPromptOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Set up transaction PIN"
-          className="fixed inset-0 z-[110] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
-        >
-          <div className="w-full max-w-sm rounded-3xl border border-border bg-card p-6 text-card-foreground shadow-2xl">
-            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/15 text-primary">
-              <KeyRound className="h-6 w-6" />
-            </div>
-            <h3 className="text-center text-lg font-bold text-foreground">
-              Set up your PIN first
-            </h3>
-            <p className="mt-1.5 text-center text-sm text-muted-foreground">
-              You need a 6-digit transaction PIN before completing a withdrawal.
-            </p>
-            <div className="mt-6 flex gap-3">
-              <button
-                type="button"
-                onClick={() => setPinSetupPromptOpen(false)}
-                className="flex-1 rounded-xl bg-secondary py-3 text-sm font-semibold text-foreground hover:bg-secondary/80 transition"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setPinSetupPromptOpen(false);
-                  navigate({ to: "/security", search: { setupPin: "1" } });
-                }}
-                className="flex-1 rounded-xl bg-primary py-3 text-sm font-bold text-primary-foreground shadow-md hover:opacity-95 transition"
-              >
-                Setup
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+              <div className="space-y-2 border-t border-slate-200 pt-3">
+                <div className="flex justify-between text-slate-700">
+                  <span>Withdrawal amount</span>
+                  <span className="font-medium text-slate-900">
+                    {formatNgn(breakdown.amount)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-slate-600">
+                  <span>VevuPay service fee</span>
+                  <span>{formatNgn(breakdown.vevupayFee)}</span>
+                </div>
+                <div className="flex justify-between text-slate-600">
+                  <span>Paystack transfer fee</span>
+                  <span>
+                    {breakdown.isFreeWithdrawal
+                      ? `${formatNgn(0)} (Covered by VevuPay)`
+                      : formatNgn(breakdown.paystackFee)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-slate-600">
+                  <span>Stamp duty</span>
+                  <span>{formatNgn(breakdown.stampDuty)}</span>
+                </div>
+                <div className="flex justify-between border-t border-slate-200 pt-2 font-semibold text-slate-900">
+                  <span>Total wallet debit</span>
+                  <span>{formatNgn(breakdown.totalDebit)}</span>
+                </div>
+                <div className="flex justify-between text-emerald-700 font-medium">
+                  <span>Bank account receives</span>
+                  <span>{formatNgn(breakdown.bankReceives)}</span>
+                </div>
+              </div>
 
-      {/* 6-DIGIT TRANSACTION PIN MODAL */}
-      {showPinModal && selectedBeneficiary && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Confirm withdrawal with 6-digit transaction PIN"
-          className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4 backdrop-blur-sm"
-          onClick={() => {
-            if (submittingWithdrawal) return;
-            setShowPinModal(false);
-            setPin("");
-            setWithdrawalError(null);
-          }}
-        >
-          <div
-            className="w-full max-w-sm rounded-t-3xl sm:rounded-3xl border border-border bg-card p-6 shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="mb-4 flex items-center justify-between">
-              <h3 className="flex items-center gap-2 text-base font-bold">
-                <Lock className="h-4 w-4 text-primary" />
-                Enter 6-Digit PIN
-              </h3>
-              <button
-                type="button"
-                onClick={() => {
-                  if (submittingWithdrawal) return;
-                  setShowPinModal(false);
-                  setPin("");
-                  setWithdrawalError(null);
-                }}
-                aria-label="Close PIN modal"
-                className="rounded-lg p-1 text-muted-foreground hover:bg-secondary"
-              >
-                <X className="h-4 w-4" />
-              </button>
+              {hasInsufficientBalance && (
+                <p className="text-xs font-medium text-red-600">
+                  Insufficient wallet balance. Need{" "}
+                  {formatNgn(breakdown.totalDebit)} (including fees), available{" "}
+                  {formatNgn(walletBalance)}.
+                </p>
+              )}
             </div>
+          )}
 
-            <div className="mb-5 space-y-1 rounded-xl border border-border bg-secondary/40 p-3 text-xs">
-              <p className="font-bold text-foreground">
-                {formatNgn(numericAmount)} → {selectedBeneficiary.account_name}
-              </p>
-              <p className="text-muted-foreground">
-                {selectedBeneficiary.bank_name} ·{" "}
-                <span className="font-mono">
-                  {selectedBeneficiary.account_number}
-                </span>
-              </p>
-              <p className="text-muted-foreground">
-                Total Debit: <strong>{formatNgn(estimatedTotalDebit)}</strong>
-              </p>
-            </div>
-
-            <form
-              onSubmit={(e) => void handleConfirmWithdrawalWithPin(e)}
-              className="space-y-4"
-            >
-              <div
-                className="relative flex justify-center gap-2 cursor-text"
-                onClick={() => pinInputRef.current?.focus()}
-              >
+          {isValidAmount && selectedBeneficiary && !hasInsufficientBalance && (
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-medium text-slate-700 mb-1">
+                  6-Digit Transaction PIN
+                </label>
                 <input
                   ref={pinInputRef}
-                  type="text"
+                  type="password"
                   inputMode="numeric"
-                  maxLength={6}
-                  autoFocus
+                  pattern="[0-9]*"
                   autoComplete="one-time-code"
-                  name="vevu_withdraw_txn_pin"
+                  maxLength={6}
                   value={pin}
-                  onChange={(e) => {
-                    setWithdrawalError(null);
-                    setPin(e.target.value.replace(/\D/g, "").slice(0, 6));
-                  }}
-                  aria-label="6-digit transaction PIN"
-                  className="absolute inset-0 cursor-pointer opacity-0"
+                  onChange={handlePinChange}
+                  placeholder="••••••"
+                  disabled={isSubmitting}
+                  className="w-full rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm tracking-widest"
                 />
-                {[...Array(6)].map((_, i) => (
-                  <div
-                    key={i}
-                    className={`flex h-12 w-10 sm:w-11 items-center justify-center rounded-xl border-2 text-xl font-bold transition-all ${
-                      pin.length === i
-                        ? "border-primary bg-primary/5 shadow-[0_0_0_3px_hsl(var(--primary)/0.15)]"
-                        : pin.length > i
-                          ? "border-primary/50 bg-primary/10 text-primary"
-                          : "border-border bg-secondary text-foreground"
-                    }`}
-                  >
-                    {pin.length > i ? "•" : ""}
-                  </div>
-                ))}
               </div>
 
-              {withdrawalError && (
-                <div
-                  role="alert"
-                  className="rounded-lg border border-destructive/30 bg-destructive/10 p-2.5 text-center text-xs text-destructive"
-                >
-                  {withdrawalError}
-                </div>
-              )}
-
               <button
-                type="submit"
-                disabled={submittingWithdrawal || pin.length !== 6}
-                className="btn-primary w-full py-3 text-sm font-bold disabled:opacity-50"
+                type="button"
+                disabled={isSubmitting || pin.length !== 6}
+                onClick={() => handleConfirmWithdrawal()}
+                className="w-full rounded-xl bg-slate-900 py-3 text-sm font-semibold text-white disabled:opacity-50"
               >
-                {submittingWithdrawal ? (
-                  <span className="inline-flex items-center justify-center gap-2">
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                    Processing transfer...
-                  </span>
-                ) : (
-                  `Withdraw ${formatNgn(numericAmount)}`
-                )}
+                {isSubmitting
+                  ? "Withdrawing..."
+                  : `Confirm & Withdraw ${formatNgn(breakdown.amount)}`}
               </button>
-            </form>
-          </div>
-        </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   );
 }
+
