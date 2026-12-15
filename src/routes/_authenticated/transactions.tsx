@@ -38,6 +38,7 @@ type StatusFilter = "all" | "success" | "pending" | "failed";
 type DateFilter = "all" | "today" | "7days" | "30days";
 type ServiceFilter =
   | "all"
+  | "withdrawal"
   | "data"
   | "airtime"
   | "tv"
@@ -52,6 +53,7 @@ type ServiceFilter =
 
 const SERVICE_FILTERS: { value: ServiceFilter; label: string }[] = [
   { value: "all", label: "All Types" },
+  { value: "withdrawal", label: "Withdrawals & Refunds" },
   { value: "transfer_sent", label: "Transfer Sent" },
   { value: "transfer_received", label: "Transfer Received" },
   { value: "data", label: "Data" },
@@ -86,7 +88,48 @@ const SERVICE_LABELS: Record<string, string> = {
   deposit: "Wallet Deposit",
   transfer_sent: "Transfer Sent",
   transfer_received: "Transfer Received",
+  withdrawal: "Withdrawal",
+  withdrawal_refund: "Withdrawal Refund",
 };
+
+function isWithdrawalTx(tx: Tx): boolean {
+  const ref = String(tx.reference || "").trim();
+  return (
+    tx.type === "withdrawal" ||
+    tx.type === "withdrawal_refund" ||
+    ref.startsWith("vvp_wd_")
+  );
+}
+
+function isIncomingTx(tx: Tx, numericAmount: number): boolean {
+  if (tx.type === "withdrawal") return false;
+  if (tx.type === "withdrawal_refund") return true;
+  const ref = String(tx.reference || "").trim();
+  if (ref.startsWith("vvp_wd_") && ref.endsWith("-refund")) return true;
+  if (ref.startsWith("vvp_wd_")) return false;
+  return (
+    numericAmount >= 0 ||
+    tx.type === "cashback" ||
+    tx.type === "referral_bonus" ||
+    tx.type === "signup_bonus" ||
+    tx.type === "deposit" ||
+    tx.type === "transfer_received"
+  );
+}
+
+function getTxTypeLabel(tx: Tx): string {
+  if (SERVICE_LABELS[tx.type]) {
+    return SERVICE_LABELS[tx.type];
+  }
+  const ref = String(tx.reference || "").trim();
+  if (ref.startsWith("vvp_wd_") && ref.endsWith("-refund")) {
+    return "Withdrawal Refund";
+  }
+  if (ref.startsWith("vvp_wd_")) {
+    return "Withdrawal";
+  }
+  return tx.type.charAt(0).toUpperCase() + tx.type.slice(1);
+}
 
 function parseBalanceValue(val: unknown): number | null {
   if (val === null || val === undefined || val === "") return null;
@@ -178,11 +221,18 @@ function TransactionsPage() {
     return data.filter((t) => {
       const s = (t.status ?? "success").toLowerCase();
       if (filter !== "all" && !s.includes(filter)) return false;
-      if (serviceFilter !== "all" && t.type !== serviceFilter) return false;
+      if (serviceFilter !== "all") {
+        if (serviceFilter === "withdrawal") {
+          if (!isWithdrawalTx(t)) return false;
+        } else if (t.type !== serviceFilter) {
+          return false;
+        }
+      }
       if (startDate && new Date(t.created_at) < startDate) return false;
       if (q) {
         const narration = getTxNarration(t);
-        const hay = `${t.type} ${t.reference ?? ""} ${t.recipient ?? ""} ${t.notification_message ?? ""} ${narration} ${t.metadata?.provider ?? t.meta?.provider ?? ""}`.toLowerCase();
+        const typeLabel = getTxTypeLabel(t);
+        const hay = `${t.type} ${typeLabel} ${t.reference ?? ""} ${t.recipient ?? ""} ${t.notification_message ?? ""} ${narration} ${t.metadata?.provider ?? t.meta?.provider ?? ""}`.toLowerCase();
         if (!hay.includes(q.toLowerCase())) return false;
       }
       return true;
@@ -195,7 +245,7 @@ function TransactionsPage() {
     filtered.forEach((t) => {
       if ((t.status ?? "success").toLowerCase() !== "success") return;
       const amt = Number(t.amount || 0);
-      if (amt >= 0) inflow += amt;
+      if (isIncomingTx(t, amt)) inflow += Math.abs(amt);
       else outflow += Math.abs(amt);
     });
     return { inflow, outflow };
@@ -226,7 +276,7 @@ function TransactionsPage() {
       const after = !isReceivedTransfer ? getBalanceAfter(t) : null;
       return [
         new Date(t.created_at).toLocaleString("en-NG"),
-        SERVICE_LABELS[t.type] || t.type,
+        getTxTypeLabel(t),
         t.reference || "",
         t.recipient || t.metadata?.recipient || t.meta?.recipient || "",
         Number(t.amount || 0),
@@ -413,13 +463,13 @@ function TransactionsPage() {
               <ul className="space-y-2">
                 {items.map((tx) => {
                   const numericAmount = Number(tx.amount || 0);
-                  const isIncoming = numericAmount >= 0 || tx.type === "cashback" || tx.type === "referral_bonus" || tx.type === "signup_bonus" || tx.type === "deposit" || tx.type === "transfer_received";
+                  const isIncoming = isIncomingTx(tx, numericAmount);
                   const status = (tx.status ?? "success").toLowerCase();
                   const badge = status.includes("fail") ? "bg-destructive/15 text-destructive"
                     : status.includes("pend") || status.includes("process") ? "bg-warning/15 text-warning"
                     : "bg-success/15 text-success";
                   const providerName = tx.metadata?.provider || tx.meta?.provider || "";
-                  const displayType = SERVICE_LABELS[tx.type] || tx.type.charAt(0).toUpperCase() + tx.type.slice(1);
+                  const displayType = getTxTypeLabel(tx);
                   const pinsList = tx.metadata?.pins || tx.meta?.pins || [];
                   const hasPins = tx.type === "education" && Array.isArray(pinsList) && pinsList.length > 0;
                   const pinCount = hasPins ? pinsList.length : 0;
@@ -433,7 +483,7 @@ function TransactionsPage() {
                           {isIncoming ? <ArrowDownLeft className="h-5 w-5" /> : <ArrowUpRight className="h-5 w-5" />}
                         </div>
                         <div className="min-w-0">
-                          <p className="truncate text-sm font-semibold capitalize">
+                          <p className="truncate text-sm font-semibold">
                             {displayType}{providerName && ` · ${providerName}`}
                           </p>
                           <p className="truncate text-xs text-muted-foreground">
@@ -509,13 +559,7 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
   };
 
   const numericAmount = Number(tx.amount || 0);
-  const isIncoming =
-    numericAmount >= 0 ||
-    tx.type === "cashback" ||
-    tx.type === "referral_bonus" ||
-    tx.type === "signup_bonus" ||
-    tx.type === "deposit" ||
-    tx.type === "transfer_received";
+  const isIncoming = isIncomingTx(tx, numericAmount);
   const status = (tx.status ?? "success").toLowerCase();
 
   const statusConfig = {
@@ -564,6 +608,7 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
   const rawBefore = !isReceivedTransfer ? getBalanceBefore(tx) : null;
   const rawAfter = !isReceivedTransfer ? getBalanceAfter(tx) : null;
 
+  const txTypeLabel = getTxTypeLabel(tx);
   const providerName = tx.metadata?.provider || tx.meta?.provider || "";
   const customerName = tx.metadata?.customer_name || tx.meta?.customer_name || "";
   const narration = getTxNarration(tx);
@@ -706,7 +751,7 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
           <div className="space-y-3 rounded-2xl bg-slate-900/90 p-4 text-sm border border-slate-800">
             <div className="flex justify-between gap-4 py-1 border-b border-slate-800">
               <span className="text-slate-400 text-xs">Transaction Type</span>
-              <span className="font-bold text-slate-100 text-right">{SERVICE_LABELS[tx.type] || tx.type}</span>
+              <span className="font-bold text-slate-100 text-right">{txTypeLabel}</span>
             </div>
 
             {providerName && (
@@ -762,7 +807,7 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
                   <span>-₦{cashbackUsed.toLocaleString()}</span>
                 </div>
                 <p className="text-[10px] text-slate-400">
-                  {cashbackPercentage}% of this {SERVICE_LABELS[tx.type] || tx.type} purchase was paid using your accumulated cashback rewards balance.
+                  {cashbackPercentage}% of this {txTypeLabel} purchase was paid using your accumulated cashback rewards balance.
                 </p>
               </div>
             )}
