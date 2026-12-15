@@ -18,6 +18,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 import { toast } from "sonner";
+import { SuccessScreen } from "@/components/SuccessScreen";
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/lib/supabase";
 
@@ -54,6 +55,13 @@ interface WithdrawalRow {
   status: "pending" | "processing" | "completed" | "failed" | "reversed";
   failure_reason: string | null;
   created_at: string;
+}
+
+interface WithdrawalSuccessReceipt {
+  amount: number;
+  reference?: string;
+  status?: string;
+  accountLabel?: string;
 }
 
 const ACTIVE_SESSION_STORAGE_KEY = "vevupay_active_session_id";
@@ -287,12 +295,14 @@ function WithdrawPage() {
   } | null>(null);
   const [accountError, setAccountError] = useState<string | null>(null);
 
-  // Withdrawal Amount + 6-Digit PIN Modal states
+  // Withdrawal Amount + 6-Digit PIN Modal + Success Screen states
   const [amountInput, setAmountInput] = useState("");
   const [showPinModal, setShowPinModal] = useState(false);
   const [pin, setPin] = useState("");
   const [submittingWithdrawal, setSubmittingWithdrawal] = useState(false);
   const [withdrawalError, setWithdrawalError] = useState<string | null>(null);
+  const [successReceipt, setSuccessReceipt] =
+    useState<WithdrawalSuccessReceipt | null>(null);
   const pinInputRef = useRef<HTMLInputElement>(null);
 
   // Withdrawal History
@@ -771,6 +781,12 @@ function WithdrawPage() {
       }
 
       const confirmedAmount = Number(data.amount ?? numericAmount);
+      const nextStatus =
+        typeof data.status === "string" ? data.status : "processing";
+      const reference =
+        typeof data.reference === "string" ? data.reference : undefined;
+      const accountLabel = `${selectedBeneficiary.bank_name} · ${selectedBeneficiary.account_number} (${selectedBeneficiary.account_name})`;
+
       if (typeof data.balanceAfter === "number") {
         setWalletBalance(Number(data.balanceAfter));
       } else if (typeof data.totalDebit === "number") {
@@ -782,12 +798,16 @@ function WithdrawPage() {
         setHasUsedDailyFreeSlotToday(true);
       }
 
-      toast.success(
-        `Withdrawal of ${formatNgn(confirmedAmount)} submitted for processing!`,
-      );
       setShowPinModal(false);
       setPin("");
       setAmountInput("");
+      setSuccessReceipt({
+        amount: confirmedAmount,
+        reference,
+        status: nextStatus,
+        accountLabel,
+      });
+
       await Promise.all([
         loadWalletBalance(),
         loadBeneficiaries(),
@@ -1565,6 +1585,25 @@ function WithdrawPage() {
           </div>
         </div>
       )}
+
+      {/* WITHDRAWAL SUCCESS SCREEN */}
+      <SuccessScreen
+        isOpen={Boolean(successReceipt)}
+        amount={successReceipt?.amount ?? 0}
+        title={
+          successReceipt?.status === "completed"
+            ? "Withdrawal Successful!"
+            : "Withdrawal Submitted!"
+        }
+        subtitle={
+          successReceipt?.status === "completed"
+            ? `${formatNgn(successReceipt?.amount ?? 0)} has been sent to your bank account.`
+            : `Your withdrawal of ${formatNgn(successReceipt?.amount ?? 0)} is being processed to your bank account.`
+        }
+        accountLabel={successReceipt?.accountLabel}
+        reference={successReceipt?.reference}
+        onClose={() => setSuccessReceipt(null)}
+      />
     </div>
   );
 }
