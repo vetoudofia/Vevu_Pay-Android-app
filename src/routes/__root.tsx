@@ -18,6 +18,7 @@ import { ThemeProvider } from "@/hooks/use-theme";
 import { AuthProvider, useAuth } from "@/hooks/use-auth";
 import { TopProgressBar } from "@/components/TopProgressBar";
 import { NetworkStatusGuard } from "@/components/NetworkStatusGuard";
+import { PullToRefresh } from "@/components/PullToRefresh";
 import { supabase, clearSupabaseClientStorage } from "@/lib/supabase";
 import { MaintenanceScreen } from "@/components/MaintenanceScreen";
 import { AppReleaseManager } from "@/native/app-release-manager";
@@ -364,11 +365,13 @@ function AccessLoadingScreen() {
   );
 }
 
-function AppShellOutlet() {
+function AppShellOutlet({ disablePullToRefresh = false }: { disablePullToRefresh?: boolean }) {
   return (
     <>
       <TopProgressBar />
-      <Outlet />
+      <PullToRefresh disabled={disablePullToRefresh}>
+        <Outlet />
+      </PullToRefresh>
       <NetworkStatusGuard />
 
       <Toaster
@@ -521,11 +524,15 @@ function AppContent() {
   const { user, isLoading: authLoading } = useAuth();
   useSingleDeviceSessionGuard(user?.id);
 
-  // Public informational & legal pages remain accessible during maintenance.
+  // Public informational, legal, and auth pages do not use pull-to-refresh.
   const isPublicPage =
+    pathname === "/" ||
     pathname === "/about" ||
     pathname === "/privacy-policy" ||
-    pathname === "/terms";
+    pathname === "/terms" ||
+    pathname === "/auth";
+
+  const disablePullToRefresh = isPublicPage || !user;
 
   const maintenanceQuery = useQuery({
     queryKey: ["maintenance-mode"],
@@ -587,7 +594,7 @@ function AppContent() {
   });
 
   if (isPublicPage) {
-    return <AppShellOutlet />;
+    return <AppShellOutlet disablePullToRefresh={disablePullToRefresh} />;
   }
 
   if (authLoading || maintenanceQuery.isLoading) {
@@ -603,7 +610,7 @@ function AppContent() {
   }
 
   if (!maintenanceActive) {
-    return <AppShellOutlet />;
+    return <AppShellOutlet disablePullToRefresh={disablePullToRefresh} />;
   }
 
   if (user && adminQuery.isLoading) {
@@ -624,5 +631,5 @@ function AppContent() {
     );
   }
 
-  return <AppShellOutlet />;
+  return <AppShellOutlet disablePullToRefresh={disablePullToRefresh} />;
 }
