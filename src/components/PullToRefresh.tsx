@@ -102,7 +102,6 @@ export function PullToRefresh({
     }
 
     await queryClient.invalidateQueries({ refetchType: "active" });
-    // Brief floor so the spinner feels intentional even on fast cached refetches
     await new Promise((resolve) => window.setTimeout(resolve, 250));
   }, [onRefresh, queryClient]);
 
