@@ -92,28 +92,17 @@ const SERVICE_LABELS: Record<string, string> = {
   withdrawal_refund: "Withdrawal Refund",
 };
 
+function isHiddenWalletLedgerTx(tx: Tx): boolean {
+  const t = String(tx.type || "").trim().toLowerCase();
+  return t === "wallet_debit" || t === "wallet_credit";
+}
+
 function isWithdrawalTx(tx: Tx): boolean {
   const ref = String(tx.reference || "").trim();
   return (
     tx.type === "withdrawal" ||
     tx.type === "withdrawal_refund" ||
     ref.startsWith("vvp_wd_")
-  );
-}
-
-function isIncomingTx(tx: Tx, numericAmount: number): boolean {
-  if (tx.type === "withdrawal") return false;
-  if (tx.type === "withdrawal_refund") return true;
-  const ref = String(tx.reference || "").trim();
-  if (ref.startsWith("vvp_wd_") && ref.endsWith("-refund")) return true;
-  if (ref.startsWith("vvp_wd_")) return false;
-  return (
-    numericAmount >= 0 ||
-    tx.type === "cashback" ||
-    tx.type === "referral_bonus" ||
-    tx.type === "signup_bonus" ||
-    tx.type === "deposit" ||
-    tx.type === "transfer_received"
   );
 }
 
@@ -129,6 +118,33 @@ function getTxTypeLabel(tx: Tx): string {
     return "Withdrawal";
   }
   return tx.type.charAt(0).toUpperCase() + tx.type.slice(1);
+}
+
+function getStatusBadgeLabel(tx: Tx): string {
+  const rawStatus = String(tx.status ?? "success").trim().toLowerCase();
+  const wdStatus = String(
+    tx.metadata?.withdrawal_status ?? tx.meta?.withdrawal_status ?? "",
+  )
+    .trim()
+    .toLowerCase();
+
+  if (isWithdrawalTx(tx) && tx.type !== "withdrawal_refund") {
+    if (wdStatus === "completed" || rawStatus === "completed" || rawStatus === "success") {
+      return "Completed";
+    }
+    if (rawStatus.includes("process")) return "Processing";
+    if (rawStatus.includes("pend")) return "Pending";
+    if (rawStatus.includes("fail") || wdStatus === "failed" || wdStatus === "reversed") {
+      return "Failed";
+    }
+  }
+
+  if (rawStatus === "completed") return "Completed";
+  if (rawStatus === "success" || rawStatus === "successful") return "Successful";
+  if (rawStatus.includes("process")) return "Processing";
+  if (rawStatus.includes("pend")) return "Pending";
+  if (rawStatus.includes("fail")) return "Failed";
+  return tx.status || "Successful";
 }
 
 function parseBalanceValue(val: unknown): number | null {
@@ -201,7 +217,7 @@ function TransactionsPage() {
         .order("created_at", { ascending: false })
         .limit(500);
       if (error) throw error;
-      return (data as Tx[]) ?? [];
+      return ((data as Tx[]) ?? []).filter((t) => !isHiddenWalletLedgerTx(t));
     },
   });
 
@@ -219,8 +235,15 @@ function TransactionsPage() {
     }
 
     return data.filter((t) => {
+      if (isHiddenWalletLedgerTx(t)) return false;
       const s = (t.status ?? "success").toLowerCase();
-      if (filter !== "all" && !s.includes(filter)) return false;
+      if (filter !== "all") {
+        if (filter === "success") {
+          if (!s.includes("success") && s !== "completed") return false;
+        } else if (!s.includes(filter)) {
+          return false;
+        }
+      }
       if (serviceFilter !== "all") {
         if (serviceFilter === "withdrawal") {
           if (!isWithdrawalTx(t)) return false;
@@ -243,9 +266,10 @@ function TransactionsPage() {
     let inflow = 0;
     let outflow = 0;
     filtered.forEach((t) => {
-      if ((t.status ?? "success").toLowerCase() !== "success") return;
+      const s = (t.status ?? "success").toLowerCase();
+      if (s !== "success" && s !== "completed") return;
       const amt = Number(t.amount || 0);
-      if (isIncomingTx(t, amt)) inflow += Math.abs(amt);
+      if (amt >= 0) inflow += amt;
       else outflow += Math.abs(amt);
     });
     return { inflow, outflow };
@@ -282,7 +306,7 @@ function TransactionsPage() {
         Number(t.amount || 0),
         before !== null ? before : "",
         after !== null ? after : "",
-        t.status || "success",
+        getStatusBadgeLabel(t),
         getTxNarration(t),
         t.notification_message || "",
       ];
@@ -463,11 +487,19 @@ function TransactionsPage() {
               <ul className="space-y-2">
                 {items.map((tx) => {
                   const numericAmount = Number(tx.amount || 0);
-                  const isIncoming = isIncomingTx(tx, numericAmount);
+                  const isIncoming =
+                    numericAmount >= 0 ||
+                    tx.type === "cashback" ||
+                    tx.type === "referral_bonus" ||
+                    tx.type === "signup_bonus" ||
+                    tx.type === "deposit" ||
+                    tx.type === "transfer_received" ||
+                    tx.type === "withdrawal_refund";
                   const status = (tx.status ?? "success").toLowerCase();
                   const badge = status.includes("fail") ? "bg-destructive/15 text-destructive"
                     : status.includes("pend") || status.includes("process") ? "bg-warning/15 text-warning"
                     : "bg-success/15 text-success";
+                  const statusLabel = getStatusBadgeLabel(tx);
                   const providerName = tx.metadata?.provider || tx.meta?.provider || "";
                   const displayType = getTxTypeLabel(tx);
                   const pinsList = tx.metadata?.pins || tx.meta?.pins || [];
@@ -508,7 +540,7 @@ function TransactionsPage() {
                           <p className={`text-sm font-bold ${isIncoming ? "text-green-600 dark:text-green-400" : "text-destructive"}`}>
                             {isIncoming ? "+" : "-"}₦{Math.abs(numericAmount).toLocaleString("en-NG", { minimumFractionDigits: 2 })}
                           </p>
-                          <span className={`chip mt-0.5 capitalize ${badge}`}>{tx.status ?? "success"}</span>
+                          <span className={`chip mt-0.5 ${badge}`}>{statusLabel}</span>
                         </div>
                         <button type="button" onClick={() => setReceipt(tx)} className="btn-ghost !py-1.5 !px-2" aria-label="View receipt">
                           <Receipt className="h-4 w-4" />
@@ -559,12 +591,26 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
   };
 
   const numericAmount = Number(tx.amount || 0);
-  const isIncoming = isIncomingTx(tx, numericAmount);
+  const isIncoming =
+    numericAmount >= 0 ||
+    tx.type === "cashback" ||
+    tx.type === "referral_bonus" ||
+    tx.type === "signup_bonus" ||
+    tx.type === "deposit" ||
+    tx.type === "transfer_received" ||
+    tx.type === "withdrawal_refund";
   const status = (tx.status ?? "success").toLowerCase();
 
   const statusConfig = {
     success: {
-      label: "Successful",
+      label: isWithdrawalTx(tx) && tx.type !== "withdrawal_refund" ? "Completed" : "Successful",
+      color: "text-emerald-400",
+      bg: "bg-emerald-500/15",
+      border: "border-emerald-500/30",
+      icon: CheckCircle2,
+    },
+    completed: {
+      label: "Completed",
       color: "text-emerald-400",
       bg: "bg-emerald-500/15",
       border: "border-emerald-500/30",
@@ -592,7 +638,7 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
       icon: Clock,
     },
   }[status] || {
-    label: tx.status || "Unknown",
+    label: getStatusBadgeLabel(tx),
     color: "text-slate-300",
     bg: "bg-slate-800",
     border: "border-slate-700",
