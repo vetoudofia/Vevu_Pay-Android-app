@@ -1,21 +1,26 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { Loader2, ArrowDown } from "lucide-react";
 
 interface PullToRefreshProps {
-  onRefresh: () => Promise<unknown> | void;
   children: ReactNode;
+  onRefresh?: () => Promise<unknown> | void;
   threshold?: number;
   disabled?: boolean;
   className?: string;
 }
 
+const INTERACTIVE_SELECTOR =
+  'button, a, input, select, textarea, [role="dialog"], [data-no-ptr="true"]';
+
 export function PullToRefresh({
-  onRefresh,
   children,
+  onRefresh,
   threshold = 72,
   disabled = false,
   className = "",
 }: PullToRefreshProps) {
+  const queryClient = useQueryClient();
   const containerRef = useRef<HTMLDivElement>(null);
   const startYRef = useRef<number | null>(null);
   const startXRef = useRef<number | null>(null);
@@ -24,20 +29,31 @@ export function PullToRefresh({
   const [pullDistance, setPullDistance] = useState(0);
   const [isRefreshing, setIsRefreshing] = useState(false);
 
-  const maxPull = threshold * 1.6;
+  const maxPull = threshold * 1.65;
 
   const getScrollTop = useCallback(() => {
+    const windowTop =
+      window.scrollY ||
+      window.pageYOffset ||
+      document.documentElement.scrollTop ||
+      document.body.scrollTop ||
+      0;
+
+    if (windowTop > 2) return windowTop;
+
     const el = containerRef.current;
-    if (el && el.scrollHeight > el.clientHeight && el.scrollTop > 0) {
-      return el.scrollTop;
-    }
-    return window.scrollY || document.documentElement.scrollTop || 0;
+    if (el && el.scrollTop > 2) return el.scrollTop;
+
+    return Math.max(windowTop, el?.scrollTop ?? 0);
   }, []);
 
   const handleTouchStart = useCallback(
     (e: React.TouchEvent<HTMLDivElement>) => {
       if (disabled || isRefreshing) return;
       if (e.touches.length !== 1) return;
+
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(INTERACTIVE_SELECTOR)) return;
       if (getScrollTop() > 2) return;
 
       startYRef.current = e.touches[0].clientY;
@@ -58,7 +74,6 @@ export function PullToRefresh({
       const deltaY = currentY - startYRef.current;
       const deltaX = Math.abs(currentX - startXRef.current);
 
-      // Ignore upward scrolls or mostly horizontal gestures
       if (deltaY <= 0 || getScrollTop() > 2) {
         if (pullingRef.current) {
           pullingRef.current = false;
@@ -74,12 +89,22 @@ export function PullToRefresh({
       }
 
       pullingRef.current = true;
-      // Resistance curve so pulling feels natural and elastic
       const dampened = Math.min(maxPull, deltaY * 0.55);
       setPullDistance(dampened);
     },
     [disabled, isRefreshing, getScrollTop, maxPull],
   );
+
+  const runRefresh = useCallback(async () => {
+    if (onRefresh) {
+      await onRefresh();
+      return;
+    }
+
+    await queryClient.invalidateQueries({ refetchType: "active" });
+    // Brief floor so the spinner feels intentional even on fast cached refetches
+    await new Promise((resolve) => window.setTimeout(resolve, 250));
+  }, [onRefresh, queryClient]);
 
   const finishPull = useCallback(async () => {
     const reachedThreshold = pullDistance >= threshold;
@@ -102,12 +127,12 @@ export function PullToRefresh({
     setPullDistance(threshold * 0.75);
 
     try {
-      await onRefresh();
+      await runRefresh();
     } finally {
       setIsRefreshing(false);
       setPullDistance(0);
     }
-  }, [pullDistance, threshold, onRefresh]);
+  }, [pullDistance, threshold, runRefresh]);
 
   useEffect(() => {
     return () => {
@@ -126,9 +151,8 @@ export function PullToRefresh({
       onTouchMove={handleTouchMove}
       onTouchEnd={() => void finishPull()}
       onTouchCancel={() => void finishPull()}
-      className={`relative ${className}`}
+      className={`relative overscroll-y-contain ${className}`}
     >
-      {/* Pull Indicator */}
       <div
         aria-hidden={!showIndicator}
         style={{
@@ -159,7 +183,6 @@ export function PullToRefresh({
         </div>
       </div>
 
-      {/* Content shifts slightly down while pulling */}
       <div
         style={{
           transform:
