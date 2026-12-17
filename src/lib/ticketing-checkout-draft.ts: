@@ -1,0 +1,71 @@
+export interface TicketAttendeeDraft {
+  seatId?: string | null;
+  attendeeName: string;
+}
+
+export interface TicketingCheckoutDraft {
+  eventSlug: string;
+  eventId: string;
+  ticketTypeId: string;
+  quantity: number;
+  attendees: TicketAttendeeDraft[];
+  promoterCode?: string | null;
+  savedAt: number;
+}
+
+const DRAFT_STORAGE_KEY = "vevupay_ticketing_checkout_draft_v1";
+const DRAFT_MAX_AGE_MS = 30 * 60 * 1000; // 30 minutes
+
+export function saveTicketingCheckoutDraft(
+  draft: Omit<TicketingCheckoutDraft, "savedAt">,
+): void {
+  if (typeof window === "undefined") return;
+  try {
+    const payload: TicketingCheckoutDraft = {
+      ...draft,
+      savedAt: Date.now(),
+    };
+    window.sessionStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage quota/restriction errors
+  }
+}
+
+export function loadTicketingCheckoutDraft(
+  expectedEventId?: string,
+): TicketingCheckoutDraft | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(DRAFT_STORAGE_KEY);
+    if (!raw) return null;
+
+    const parsed = JSON.parse(raw) as TicketingCheckoutDraft;
+    if (!parsed || typeof parsed.savedAt !== "number") {
+      clearTicketingCheckoutDraft();
+      return null;
+    }
+
+    if (Date.now() - parsed.savedAt > DRAFT_MAX_AGE_MS) {
+      clearTicketingCheckoutDraft();
+      return null;
+    }
+
+    if (expectedEventId && parsed.eventId !== expectedEventId) {
+      return null;
+    }
+
+    return parsed;
+  } catch {
+    clearTicketingCheckoutDraft();
+    return null;
+  }
+}
+
+export function clearTicketingCheckoutDraft(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(DRAFT_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
