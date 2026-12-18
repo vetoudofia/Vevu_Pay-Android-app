@@ -22,6 +22,7 @@ interface Tx {
   status?: string | null;
   reference?: string | null;
   recipient?: string | null;
+  plan_name?: string | null;
   notification_message?: string | null;
   balance_before?: number | string | null;
   balance_after?: number | string | null;
@@ -39,6 +40,8 @@ type DateFilter = "all" | "today" | "7days" | "30days";
 type ServiceFilter =
   | "all"
   | "withdrawal"
+  | "ticket_purchase"
+  | "ticket_refund"
   | "data"
   | "airtime"
   | "tv"
@@ -53,6 +56,8 @@ type ServiceFilter =
 
 const SERVICE_FILTERS: { value: ServiceFilter; label: string }[] = [
   { value: "all", label: "All Types" },
+  { value: "ticket_purchase", label: "Ticket Purchases" },
+  { value: "ticket_refund", label: "Ticket Refunds" },
   { value: "withdrawal", label: "Withdrawals & Refunds" },
   { value: "transfer_sent", label: "Transfer Sent" },
   { value: "transfer_received", label: "Transfer Received" },
@@ -80,6 +85,8 @@ const SERVICE_LABELS: Record<string, string> = {
   electricity: "Electricity",
   bet: "Betting",
   education: "Exam Pin",
+  ticket_purchase: "Ticket Purchase",
+  ticket_refund: "Ticket Refund",
   cashback: "Cashback",
   referral_bonus: "Referral Bonus",
   signup_bonus: "Signup Bonus",
@@ -103,6 +110,23 @@ function isWithdrawalTx(tx: Tx): boolean {
     tx.type === "withdrawal" ||
     tx.type === "withdrawal_refund" ||
     ref.startsWith("vvp_wd_")
+  );
+}
+
+function isIncomingTx(tx: Tx): boolean {
+  const t = String(tx.type || "").trim().toLowerCase();
+  if (t === "ticket_purchase") return false;
+  if (t === "ticket_refund") return true;
+  const numericAmount = Number(tx.amount || 0);
+  return (
+    numericAmount >= 0 ||
+    t === "cashback" ||
+    t === "referral_bonus" ||
+    t === "signup_bonus" ||
+    t === "deposit" ||
+    t === "transfer_received" ||
+    t === "withdrawal_refund" ||
+    t === "refund"
   );
 }
 
@@ -140,6 +164,7 @@ function getStatusBadgeLabel(tx: Tx): string {
   }
 
   if (rawStatus === "completed") return "Completed";
+  if (rawStatus === "refunded") return "Refunded";
   if (rawStatus === "success" || rawStatus === "successful") return "Successful";
   if (rawStatus.includes("process")) return "Processing";
   if (rawStatus.includes("pend")) return "Pending";
@@ -175,6 +200,9 @@ function getTxNarration(tx: Tx): string {
     tx.meta?.description ??
     tx.metadata?.narration ??
     tx.meta?.narration ??
+    tx.metadata?.refund_reason ??
+    tx.meta?.refund_reason ??
+    tx.plan_name ??
     "";
   return typeof candidate === "string" ? candidate.trim() : "";
 }
@@ -211,7 +239,7 @@ function TransactionsPage() {
       const { data, error } = await supabase
         .from("transactions")
         .select(
-          "id, type, amount, created_at, status, reference, recipient, notification_message, balance_before, balance_after, meta, metadata"
+          "id, type, amount, created_at, status, reference, recipient, plan_name, notification_message, balance_before, balance_after, meta, metadata"
         )
         .eq("user_id", user!.id)
         .order("created_at", { ascending: false })
@@ -239,7 +267,7 @@ function TransactionsPage() {
       const s = (t.status ?? "success").toLowerCase();
       if (filter !== "all") {
         if (filter === "success") {
-          if (!s.includes("success") && s !== "completed") return false;
+          if (!s.includes("success") && s !== "completed" && s !== "refunded") return false;
         } else if (!s.includes(filter)) {
           return false;
         }
@@ -255,7 +283,9 @@ function TransactionsPage() {
       if (q) {
         const narration = getTxNarration(t);
         const typeLabel = getTxTypeLabel(t);
-        const hay = `${t.type} ${typeLabel} ${t.reference ?? ""} ${t.recipient ?? ""} ${t.notification_message ?? ""} ${narration} ${t.metadata?.provider ?? t.meta?.provider ?? ""}`.toLowerCase();
+        const eventTitle = t.metadata?.event_title ?? t.meta?.event_title ?? "";
+        const tierName = t.metadata?.tier_name ?? t.meta?.tier_name ?? "";
+        const hay = `${t.type} ${typeLabel} ${t.plan_name ?? ""} ${eventTitle} ${tierName} ${t.reference ?? ""} ${t.recipient ?? ""} ${t.notification_message ?? ""} ${narration} ${t.metadata?.provider ?? t.meta?.provider ?? ""}`.toLowerCase();
         if (!hay.includes(q.toLowerCase())) return false;
       }
       return true;
@@ -267,10 +297,10 @@ function TransactionsPage() {
     let outflow = 0;
     filtered.forEach((t) => {
       const s = (t.status ?? "success").toLowerCase();
-      if (s !== "success" && s !== "completed") return;
-      const amt = Number(t.amount || 0);
-      if (amt >= 0) inflow += amt;
-      else outflow += Math.abs(amt);
+      if (s !== "success" && s !== "completed" && s !== "refunded") return;
+      const amt = Math.abs(Number(t.amount || 0));
+      if (isIncomingTx(t)) inflow += amt;
+      else outflow += amt;
     });
     return { inflow, outflow };
   }, [filtered]);
@@ -390,7 +420,7 @@ function TransactionsPage() {
           <input
             value={q}
             onChange={(e) => setQ(e.target.value)}
-            placeholder="Search by type, reference, recipient, or narration"
+            placeholder="Search by type, event, reference, recipient, or narration"
             className="input-field pl-10"
           />
         </div>
@@ -487,21 +517,24 @@ function TransactionsPage() {
               <ul className="space-y-2">
                 {items.map((tx) => {
                   const numericAmount = Number(tx.amount || 0);
-                  const isIncoming =
-                    numericAmount >= 0 ||
-                    tx.type === "cashback" ||
-                    tx.type === "referral_bonus" ||
-                    tx.type === "signup_bonus" ||
-                    tx.type === "deposit" ||
-                    tx.type === "transfer_received" ||
-                    tx.type === "withdrawal_refund";
+                  const isIncoming = isIncomingTx(tx);
                   const status = (tx.status ?? "success").toLowerCase();
                   const badge = status.includes("fail") ? "bg-destructive/15 text-destructive"
                     : status.includes("pend") || status.includes("process") ? "bg-warning/15 text-warning"
                     : "bg-success/15 text-success";
                   const statusLabel = getStatusBadgeLabel(tx);
                   const providerName = tx.metadata?.provider || tx.meta?.provider || "";
+                  const eventTitle = tx.metadata?.event_title || tx.meta?.event_title || "";
+                  const tierName = tx.metadata?.tier_name || tx.meta?.tier_name || "";
+                  const qty = Number(tx.metadata?.quantity || tx.meta?.quantity || 0);
                   const displayType = getTxTypeLabel(tx);
+                  const ticketDetail =
+                    tx.type === "ticket_purchase" || tx.type === "ticket_refund"
+                      ? tx.plan_name ||
+                        `${eventTitle}${tierName ? ` · ${tierName}` : ""}${
+                          qty > 0 ? ` (${qty} ${qty === 1 ? "ticket" : "tickets"})` : ""
+                        }`
+                      : providerName;
                   const pinsList = tx.metadata?.pins || tx.meta?.pins || [];
                   const hasPins = tx.type === "education" && Array.isArray(pinsList) && pinsList.length > 0;
                   const pinCount = hasPins ? pinsList.length : 0;
@@ -516,7 +549,7 @@ function TransactionsPage() {
                         </div>
                         <div className="min-w-0">
                           <p className="truncate text-sm font-semibold">
-                            {displayType}{providerName && ` · ${providerName}`}
+                            {displayType}{ticketDetail && ` · ${ticketDetail}`}
                           </p>
                           <p className="truncate text-xs text-muted-foreground">
                             {new Date(tx.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
@@ -591,14 +624,7 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
   };
 
   const numericAmount = Number(tx.amount || 0);
-  const isIncoming =
-    numericAmount >= 0 ||
-    tx.type === "cashback" ||
-    tx.type === "referral_bonus" ||
-    tx.type === "signup_bonus" ||
-    tx.type === "deposit" ||
-    tx.type === "transfer_received" ||
-    tx.type === "withdrawal_refund";
+  const isIncoming = isIncomingTx(tx);
   const status = (tx.status ?? "success").toLowerCase();
 
   const statusConfig = {
@@ -611,6 +637,13 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
     },
     completed: {
       label: "Completed",
+      color: "text-emerald-400",
+      bg: "bg-emerald-500/15",
+      border: "border-emerald-500/30",
+      icon: CheckCircle2,
+    },
+    refunded: {
+      label: "Refunded",
       color: "text-emerald-400",
       bg: "bg-emerald-500/15",
       border: "border-emerald-500/30",
@@ -657,19 +690,23 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
   const txTypeLabel = getTxTypeLabel(tx);
   const providerName = tx.metadata?.provider || tx.meta?.provider || "";
   const customerName = tx.metadata?.customer_name || tx.meta?.customer_name || "";
+  const tierName = tx.metadata?.tier_name || tx.meta?.tier_name || "";
+  const ticketQty = Number(tx.metadata?.quantity || tx.meta?.quantity || 0);
   const narration = getTxNarration(tx);
   const counterpartyLabel =
     tx.type === "transfer_received"
       ? "Sender"
       : tx.type === "transfer_sent"
         ? "Recipient"
-        : "Recipient / Target";
+        : tx.type === "ticket_purchase" || tx.type === "ticket_refund"
+          ? "Event"
+          : "Recipient / Target";
   const counterpartyValue =
     tx.type === "transfer_received"
       ? tx.metadata?.sender_name || tx.metadata?.counterparty_name || tx.meta?.sender_name || tx.meta?.counterparty_name || tx.recipient
       : tx.type === "transfer_sent"
         ? tx.metadata?.recipient_name || tx.metadata?.counterparty_name || tx.meta?.recipient_name || tx.meta?.counterparty_name || tx.recipient
-        : tx.recipient || tx.metadata?.recipient_name || tx.metadata?.counterparty_name || tx.meta?.recipient_name || tx.meta?.counterparty_name;
+        : tx.metadata?.event_title || tx.meta?.event_title || tx.recipient || tx.metadata?.recipient_name || tx.metadata?.counterparty_name || tx.meta?.recipient_name || tx.meta?.counterparty_name;
   const cashbackUsed = Number(tx.metadata?.cashback_used || tx.meta?.cashback_used || 0);
   const totalBillAmount = Math.abs(numericAmount) + cashbackUsed;
   const cashbackPercentage = totalBillAmount > 0 ? Math.round((cashbackUsed / totalBillAmount) * 100) : 0;
@@ -799,6 +836,22 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
               <span className="text-slate-400 text-xs">Transaction Type</span>
               <span className="font-bold text-slate-100 text-right">{txTypeLabel}</span>
             </div>
+
+            {tierName && (
+              <div className="flex justify-between gap-4 py-1 border-b border-slate-800">
+                <span className="text-slate-400 text-xs">Ticket Tier</span>
+                <span className="font-semibold text-slate-100 text-right">{tierName}</span>
+              </div>
+            )}
+
+            {ticketQty > 0 && (
+              <div className="flex justify-between gap-4 py-1 border-b border-slate-800">
+                <span className="text-slate-400 text-xs">Tickets</span>
+                <span className="font-mono text-xs font-semibold text-slate-100 text-right">
+                  {ticketQty} {ticketQty === 1 ? "ticket" : "tickets"}
+                </span>
+              </div>
+            )}
 
             {providerName && (
               <div className="flex justify-between gap-4 py-1 border-b border-slate-800">
