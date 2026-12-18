@@ -11,6 +11,7 @@ import {
   Tv,
   Dice6,
   GraduationCap,
+  Ticket,
   ChevronLeft,
   ChevronRight,
   SlidersHorizontal,
@@ -31,7 +32,8 @@ type InsightCategoryKey =
   | "electricity"
   | "tv"
   | "bet"
-  | "education";
+  | "education"
+  | "ticket_purchase";
 
 interface SpendingInsightRow {
   id: string;
@@ -54,7 +56,9 @@ const CATEGORY_CONFIG: Record<
     barClass: string;
     iconBg: string;
     icon: typeof CreditCard;
-    serviceSlug: string;
+    serviceSlug?: string;
+    actionTo?: string;
+    actionLabel: string;
   }
 > = {
   airtime: {
@@ -65,6 +69,7 @@ const CATEGORY_CONFIG: Record<
     iconBg: "bg-cyan-500/15 text-cyan-300 border-cyan-500/30",
     icon: CreditCard,
     serviceSlug: "airtime",
+    actionLabel: "Buy Airtime",
   },
   data: {
     label: "Data",
@@ -74,6 +79,7 @@ const CATEGORY_CONFIG: Record<
     iconBg: "bg-emerald-500/15 text-emerald-300 border-emerald-500/30",
     icon: Wifi,
     serviceSlug: "data",
+    actionLabel: "Buy Data",
   },
   electricity: {
     label: "Electricity",
@@ -83,6 +89,7 @@ const CATEGORY_CONFIG: Record<
     iconBg: "bg-amber-500/15 text-amber-300 border-amber-500/30",
     icon: Zap,
     serviceSlug: "electricity",
+    actionLabel: "Buy Electricity",
   },
   tv: {
     label: "Cable TV",
@@ -92,6 +99,7 @@ const CATEGORY_CONFIG: Record<
     iconBg: "bg-purple-500/15 text-purple-300 border-purple-500/30",
     icon: Tv,
     serviceSlug: "tv",
+    actionLabel: "Buy Cable TV",
   },
   bet: {
     label: "Betting",
@@ -101,6 +109,7 @@ const CATEGORY_CONFIG: Record<
     iconBg: "bg-pink-500/15 text-pink-300 border-pink-500/30",
     icon: Dice6,
     serviceSlug: "bet",
+    actionLabel: "Fund Betting",
   },
   education: {
     label: "Education",
@@ -110,6 +119,17 @@ const CATEGORY_CONFIG: Record<
     iconBg: "bg-blue-500/15 text-blue-300 border-blue-500/30",
     icon: GraduationCap,
     serviceSlug: "education",
+    actionLabel: "Buy Exam Pin",
+  },
+  ticket_purchase: {
+    label: "Event Tickets",
+    subtitle: "Concerts, shows & live event passes",
+    stroke: "#2dd4bf",
+    barClass: "bg-teal-400",
+    iconBg: "bg-teal-500/15 text-teal-300 border-teal-500/30",
+    icon: Ticket,
+    actionTo: "/events",
+    actionLabel: "Browse Events",
   },
 };
 
@@ -477,7 +497,7 @@ function SpendingInsightsPage() {
         ) : (
           <p className="flex items-center gap-2 text-xs text-slate-400">
             <ShieldCheck className="h-4 w-4 shrink-0 text-cyan-400" />
-            Set a monthly target to monitor how much goes toward airtime, data, bills, and subscriptions.
+            Set a monthly target to monitor how much goes toward airtime, data, bills, subscriptions, and event tickets.
           </p>
         )}
       </section>
@@ -541,13 +561,22 @@ function SpendingInsightsPage() {
                       <p className="text-sm font-extrabold text-white">
                         {formatNgn(item.amount)}
                       </p>
-                      <Link
-                        to="/purchase/$service"
-                        params={{ service: item.serviceSlug }}
-                        className="text-[11px] font-semibold text-cyan-400 hover:underline"
-                      >
-                        Buy {item.label}
-                      </Link>
+                      {item.actionTo ? (
+                        <Link
+                          to={item.actionTo as any}
+                          className="text-[11px] font-semibold text-cyan-400 hover:underline"
+                        >
+                          {item.actionLabel}
+                        </Link>
+                      ) : (
+                        <Link
+                          to="/purchase/$service"
+                          params={{ service: item.serviceSlug! }}
+                          className="text-[11px] font-semibold text-cyan-400 hover:underline"
+                        >
+                          {item.actionLabel}
+                        </Link>
+                      )}
                     </div>
                   </div>
 
