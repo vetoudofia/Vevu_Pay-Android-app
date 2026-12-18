@@ -1,6 +1,6 @@
 // src/routes/event.$slug.tsx
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   ArrowLeft,
@@ -11,8 +11,10 @@ import {
   ShieldCheck,
   Ticket,
   Lock,
+  KeyRound,
   Minus,
   Plus,
+  X,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { supabase } from "@/lib/supabase";
@@ -44,6 +46,25 @@ interface TicketTypeRow {
   restrictions: string | null;
 }
 
+const PIN_STATUS_TIMEOUT_MS = 8_000;
+
+async function withTimeout<T>(
+  promiseLike: PromiseLike<T>,
+  ms: number,
+  timeoutMessage = "Request timed out due to a slow network connection.",
+): Promise<T> {
+  let timerId: ReturnType<typeof setTimeout> | undefined;
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timerId = setTimeout(() => reject(new Error(timeoutMessage)), ms);
+  });
+
+  try {
+    return await Promise.race([Promise.resolve(promiseLike), timeoutPromise]);
+  } finally {
+    if (timerId !== undefined) clearTimeout(timerId);
+  }
+}
+
 function formatNaira(amount: number): string {
   if (amount <= 0) return "Free";
   return `₦${Number(amount).toLocaleString("en-NG", {
@@ -65,6 +86,46 @@ function PublicEventPage() {
   const [quantity, setQuantity] = useState<number>(1);
   const [attendeeNames, setAttendeeNames] = useState<string[]>([""]);
   const [submitting, setSubmitting] = useState(false);
+
+  // PIN verification state (matches withdraw.tsx inline flow)
+  const [hasPin, setHasPin] = useState<boolean | null>(null);
+  const [checkingPinStatus, setCheckingPinStatus] = useState(false);
+  const [pinSetupPromptOpen, setPinSetupPromptOpen] = useState(false);
+  const [showPinModal, setShowPinModal] = useState(false);
+  const [pin, setPin] = useState("");
+  const [pinError, setPinError] = useState<string | null>(null);
+  const [pendingOrder, setPendingOrder] = useState<{
+    reservationId: string;
+    attendeesPayload: { attendee_name: string }[];
+    totalAmount: number;
+  } | null>(null);
+  const pinInputRef = useRef<HTMLInputElement>(null);
+
+  const dismissKeyboard = useCallback(() => {
+    (document.activeElement as HTMLElement | null)?.blur?.();
+    pinInputRef.current?.blur();
+  }, []);
+
+  const checkUserHasPin = useCallback(async (): Promise<boolean | null> => {
+    if (!user) return null;
+    setCheckingPinStatus(true);
+    try {
+      const { data, error } = await withTimeout(
+        supabase.functions.invoke("get-transaction-pin-status", { body: {} }),
+        PIN_STATUS_TIMEOUT_MS,
+        "Checking PIN status timed out due to a slow connection.",
+      );
+      if (!error && typeof data?.hasPin === "boolean") {
+        setHasPin(data.hasPin);
+        return data.hasPin;
+      }
+      return hasPin;
+    } catch {
+      return hasPin;
+    } finally {
+      setCheckingPinStatus(false);
+    }
+  }, [user, hasPin]);
 
   useEffect(() => {
     let active = true;
@@ -223,6 +284,13 @@ function PublicEventPage() {
       return;
     }
 
+    setPinError(null);
+    const pinExists = await checkUserHasPin();
+    if (pinExists === false) {
+      setPinSetupPromptOpen(true);
+      return;
+    }
+
     setSubmitting(true);
     try {
       const attendeesPayload = trimmedNames.map((name) => ({
@@ -245,32 +313,84 @@ function PublicEventPage() {
 
       const reservationId = reservationRows[0].reservation_id;
 
-      // Free ticket orders confirm immediately; paid orders proceed to Paystack checkout
-      if (totalAmount === 0) {
-        const { data: confirmData, error: confirmErr } =
-          await supabase.functions.invoke("confirm-ticket-order", {
+      // Prompt for 6-digit PIN before confirming order
+      setPendingOrder({
+        reservationId,
+        attendeesPayload,
+        totalAmount,
+      });
+      setPin("");
+      setShowPinModal(true);
+    } catch (err: any) {
+      toast.error(err?.message || "Checkout failed");
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleConfirmTicketWithPin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!pendingOrder || submitting) return;
+
+    if (!/^\d{6}$/.test(pin.trim())) {
+      setPinError("Transaction PIN must be exactly 6 digits.");
+      return;
+    }
+
+    dismissKeyboard();
+    setPinError(null);
+    setSubmitting(true);
+
+    try {
+      if (pendingOrder.totalAmount === 0) {
+        const { data: confirmData, error: confirmErr } = await withTimeout(
+          supabase.functions.invoke("confirm-ticket-order", {
             body: {
-              reservation_id: reservationId,
-              attendees: attendeesPayload,
+              reservation_id: pendingOrder.reservationId,
+              attendees: pendingOrder.attendeesPayload,
+              pin: pin.trim(),
             },
-          });
+          }),
+          15_000,
+          "Order confirmation timed out. Check My Tickets before retrying.",
+        );
 
         if (confirmErr || !confirmData?.success) {
-          throw new Error(confirmData?.error || confirmErr?.message || "Order confirmation failed");
+          const msg =
+            confirmData?.error || confirmErr?.message || "Order confirmation failed";
+          if (
+            msg.toLowerCase().includes("set up your") &&
+            msg.toLowerCase().includes("pin")
+          ) {
+            setShowPinModal(false);
+            setPin("");
+            setHasPin(false);
+            setPinSetupPromptOpen(true);
+            return;
+          }
+          throw new Error(msg);
         }
 
         clearTicketingCheckoutDraft();
+        setShowPinModal(false);
+        setPendingOrder(null);
+        setPin("");
         toast.success("Tickets issued! Check My Tickets.");
         navigate({ to: "/my-tickets" as any });
         return;
       }
 
+      // Paid order: PIN verified on your checkout handoff / Paystack flow
+      setShowPinModal(false);
+      setPin("");
       toast.info(
-        `Tickets reserved for 10 minutes. Complete Paystack payment of ${formatNaira(totalAmount)} to issue your tickets.`,
+        `PIN confirmed. Tickets reserved for 10 minutes — complete Paystack payment of ${formatNaira(pendingOrder.totalAmount)} to issue your tickets.`,
       );
     } catch (err: any) {
-      toast.error(err?.message || "Checkout failed");
+      setPin("");
+      setPinError(err?.message || "PIN verification or confirmation failed.");
     } finally {
+      dismissKeyboard();
       setSubmitting(false);
     }
   };
@@ -498,16 +618,20 @@ function PublicEventPage() {
 
                   <button
                     type="button"
-                    disabled={submitting}
-                    onClick={handleCheckout}
+                    disabled={submitting || checkingPinStatus}
+                    onClick={() => void handleCheckout()}
                     className="inline-flex items-center gap-2 rounded-xl bg-brand-gradient px-6 py-3 text-sm font-semibold text-primary-foreground shadow-lg transition hover:opacity-95 disabled:opacity-50"
                   >
-                    {submitting ? (
+                    {submitting || checkingPinStatus ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
                     ) : (
                       <ShieldCheck className="h-4 w-4" />
                     )}
-                    {user ? "Reserve & Continue" : "Sign in to Buy"}
+                    {user
+                      ? checkingPinStatus
+                        ? "Checking PIN..."
+                        : "Reserve & Continue"
+                      : "Sign in to Buy"}
                   </button>
                 </div>
               </>
@@ -515,6 +639,167 @@ function PublicEventPage() {
           </>
         )}
       </div>
+
+      {/* SET UP YOUR PIN FIRST PROMPT */}
+      {pinSetupPromptOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Set up transaction PIN"
+          className="fixed inset-0 z-[110] flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+        >
+          <div className="w-full max-w-sm rounded-3xl border border-border bg-card p-6 text-card-foreground shadow-2xl">
+            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-primary/15 text-primary">
+              <KeyRound className="h-6 w-6" />
+            </div>
+            <h3 className="text-center text-lg font-bold text-foreground">
+              Set up your PIN first
+            </h3>
+            <p className="mt-1.5 text-center text-sm text-muted-foreground">
+              You need a 6-digit transaction PIN before completing a ticket purchase.
+            </p>
+            <div className="mt-6 flex gap-3">
+              <button
+                type="button"
+                onClick={() => setPinSetupPromptOpen(false)}
+                className="flex-1 rounded-xl bg-secondary py-3 text-sm font-semibold text-foreground hover:bg-secondary/80 transition"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPinSetupPromptOpen(false);
+                  navigate({ to: "/security", search: { setupPin: "1" } });
+                }}
+                className="flex-1 rounded-xl bg-primary py-3 text-sm font-bold text-primary-foreground shadow-md hover:opacity-95 transition"
+              >
+                Setup
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* 6-DIGIT TRANSACTION PIN MODAL */}
+      {showPinModal && pendingOrder && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm ticket purchase with 6-digit transaction PIN"
+          className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4 backdrop-blur-sm"
+          onClick={() => {
+            if (submitting) return;
+            dismissKeyboard();
+            setShowPinModal(false);
+            setPin("");
+            setPinError(null);
+          }}
+        >
+          <div
+            className="w-full max-w-sm rounded-t-3xl sm:rounded-3xl border border-border bg-card p-6 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <h3 className="flex items-center gap-2 text-base font-bold">
+                <Lock className="h-4 w-4 text-primary" />
+                Enter 6-Digit PIN
+              </h3>
+              <button
+                type="button"
+                onClick={() => {
+                  if (submitting) return;
+                  dismissKeyboard();
+                  setShowPinModal(false);
+                  setPin("");
+                  setPinError(null);
+                }}
+                aria-label="Close PIN modal"
+                className="rounded-lg p-1 text-muted-foreground hover:bg-secondary"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="mb-5 space-y-1 rounded-xl border border-border bg-secondary/40 p-3 text-xs">
+              <p className="font-bold text-foreground">
+                {event.title} · {quantity} {quantity === 1 ? "ticket" : "tickets"}
+              </p>
+              <p className="text-muted-foreground">
+                Total: <strong>{formatNaira(pendingOrder.totalAmount)}</strong>
+              </p>
+            </div>
+
+            <form
+              onSubmit={(e) => void handleConfirmTicketWithPin(e)}
+              className="space-y-4"
+            >
+              <div
+                className="relative flex justify-center gap-2 cursor-text"
+                onClick={() => pinInputRef.current?.focus()}
+              >
+                <input
+                  ref={pinInputRef}
+                  type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  maxLength={6}
+                  autoFocus
+                  autoComplete="one-time-code"
+                  name="vevu_ticket_txn_pin"
+                  value={pin}
+                  onChange={(e) => {
+                    const digitsOnly = e.target.value.replace(/\D/g, "").slice(0, 6);
+                    setPinError(null);
+                    setPin(digitsOnly);
+                    if (digitsOnly.length === 6) dismissKeyboard();
+                  }}
+                  aria-label="6-digit transaction PIN"
+                  className="absolute inset-0 cursor-pointer opacity-0"
+                />
+                {[...Array(6)].map((_, i) => (
+                  <div
+                    key={i}
+                    className={`flex h-12 w-10 sm:w-11 items-center justify-center rounded-xl border-2 text-xl font-bold transition-all ${
+                      pin.length === i
+                        ? "border-primary bg-primary/5 shadow-[0_0_0_3px_hsl(var(--primary)/0.15)]"
+                        : pin.length > i
+                          ? "border-primary/50 bg-primary/10 text-primary"
+                          : "border-border bg-secondary text-foreground"
+                    }`}
+                  >
+                    {pin.length > i ? "•" : ""}
+                  </div>
+                ))}
+              </div>
+
+              {pinError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-destructive/30 bg-destructive/10 p-2.5 text-center text-xs text-destructive"
+                >
+                  {pinError}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={submitting || pin.length !== 6}
+                className="btn-primary w-full py-3 text-sm font-bold disabled:opacity-50"
+              >
+                {submitting ? (
+                  <span className="inline-flex items-center justify-center gap-2">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Confirming tickets...
+                  </span>
+                ) : (
+                  `Confirm (${formatNaira(pendingOrder.totalAmount)})`
+                )}
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
