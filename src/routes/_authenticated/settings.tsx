@@ -12,80 +12,12 @@ import {
   Loader2,
   MessageCircle,
   Ticket,
-  Smartphone,
-  ArrowDown,
 } from "lucide-react";
 import { useTheme } from "@/hooks/use-theme";
 import { useAuth } from "@/hooks/use-auth";
 import { toast } from "sonner";
 import { useState, useEffect } from "react";
 import { supabase } from "@/lib/supabase";
-
-const ANDROID_APK_URL =
-  "https://azcrgmirieqpamhabjyh.supabase.co/storage/v1/object/public/app-releases/base.apk";
-
-const WRAPPER_STORAGE_KEY = "vevupay_android_wrapper";
-
-function isSafeHttpsUrl(rawUrl: string): boolean {
-  try {
-    const parsed = new URL(rawUrl);
-    return parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-
-function detectAndroidWrapper(): boolean {
-  if (typeof window === "undefined") return false;
-
-  try {
-    const hasAppMintBridge =
-      typeof (window as unknown as { AppMintAds?: unknown }).AppMintAds !==
-      "undefined";
-
-    if (hasAppMintBridge) {
-      window.sessionStorage.setItem(WRAPPER_STORAGE_KEY, "1");
-      return true;
-    }
-
-    const params = new URLSearchParams(window.location.search);
-    const wrapperParam =
-      params.get("wrapper") || params.get("app") || params.get("source");
-
-    if (
-      wrapperParam === "apk" ||
-      wrapperParam === "android" ||
-      wrapperParam === "webview"
-    ) {
-      window.sessionStorage.setItem(WRAPPER_STORAGE_KEY, "1");
-      return true;
-    }
-
-    if (window.sessionStorage.getItem(WRAPPER_STORAGE_KEY) === "1") {
-      return true;
-    }
-  } catch {
-    // Ignore storage or window access errors.
-  }
-
-  const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
-
-  const isAndroidWebView =
-    /\bwv\b/i.test(ua) ||
-    (/Android/i.test(ua) && /\bVersion\/[\d.]+/i.test(ua)) ||
-    /vevupay[-_]?app|web2app|webview|appmint/i.test(ua);
-
-  if (isAndroidWebView) {
-    try {
-      window.sessionStorage.setItem(WRAPPER_STORAGE_KEY, "1");
-    } catch {
-      // Ignore storage access errors.
-    }
-    return true;
-  }
-
-  return false;
-}
 
 export const Route = createFileRoute("/_authenticated/settings")({
   head: () => ({ meta: [{ title: "Settings — VevuPay" }] }),
@@ -99,25 +31,6 @@ function SettingsPage() {
   const [referralCount, setReferralCount] = useState(0);
   const [showLogoutConfirm, setShowLogoutConfirm] = useState(false);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
-  const [isInsideAndroidWrapper, setIsInsideAndroidWrapper] =
-    useState<boolean>(() => detectAndroidWrapper());
-
-  useEffect(() => {
-    if (isInsideAndroidWrapper) return;
-
-    if (detectAndroidWrapper()) {
-      setIsInsideAndroidWrapper(true);
-      return;
-    }
-
-    const timer = window.setTimeout(() => {
-      if (detectAndroidWrapper()) {
-        setIsInsideAndroidWrapper(true);
-      }
-    }, 300);
-
-    return () => window.clearTimeout(timer);
-  }, [isInsideAndroidWrapper]);
 
   useEffect(() => {
     const fetchCounts = async () => {
@@ -140,27 +53,6 @@ function SettingsPage() {
 
     fetchCounts();
   }, [user]);
-
-  const handleGetApp = () => {
-    if (!isSafeHttpsUrl(ANDROID_APK_URL)) {
-      toast.error("Invalid download link.");
-      return;
-    }
-
-    try {
-      const link = document.createElement("a");
-      link.href = ANDROID_APK_URL;
-      link.download = "vevupay.apk";
-      link.rel = "noopener noreferrer";
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
-
-      toast.success("Downloading VevuPay Android app (APK)...");
-    } catch {
-      window.open(ANDROID_APK_URL, "_blank", "noopener,noreferrer");
-    }
-  };
 
   const handleSignOutConfirm = async () => {
     setIsLoggingOut(true);
@@ -330,41 +222,6 @@ function SettingsPage() {
             {theme}
           </span>
         </button>
-
-        {/* GET ANDROID APP SECTION (BROWSER ONLY) */}
-        {!isInsideAndroidWrapper && (
-          <div className="surface border border-primary/30 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-4">
-              <div className="flex items-center gap-3">
-                <div className="p-2 rounded-lg bg-primary/10">
-                  <Smartphone className="h-5 w-5 text-primary" />
-                </div>
-                <div className="text-left">
-                  <p className="font-medium">Get Android App</p>
-                  <p className="text-xs text-muted-foreground">
-                    Download the VevuPay APK directly to your phone
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={handleGetApp}
-                className="flex items-center gap-2.5 rounded-xl bg-primary px-5 py-2.5 text-sm font-semibold text-primary-foreground shadow-[0_0_20px_rgba(59,130,246,0.55)] ring-2 ring-primary/40 transition hover:scale-[1.02] hover:shadow-[0_0_26px_rgba(59,130,246,0.75)] active:scale-[0.99]"
-              >
-                <span>Get App</span>
-                <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-white/15 shadow-[0_0_10px_rgba(255,255,255,0.85)]">
-                  <ArrowDown className="h-3.5 w-3.5 animate-bounce text-white drop-shadow-[0_0_6px_rgba(255,255,255,0.95)]" />
-                </span>
-              </button>
-            </div>
-
-            <p className="mt-3 text-xs text-muted-foreground">
-              Android only: If prompted after downloading, allow your browser to
-              install unknown apps to complete installation.
-            </p>
-          </div>
-        )}
 
         {/* Legal Section */}
         <div className="pt-4 mt-4 border-t border-border/40">
