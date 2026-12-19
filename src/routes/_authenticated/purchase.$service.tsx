@@ -140,6 +140,7 @@ interface Plan {
   plan_id: string | number;
   name: string;
   price: number;
+  wholesale_price?: number;
   duration?: number | null;
 }
 
@@ -593,22 +594,71 @@ function PurchasePage() {
         return;
       }
       if (planRequestId.current !== reqId) return;
-      if (res?.data && typeof res.data === "object") {
-        const keys = Object.keys(res.data);
-        if (keys.length > 0 && Array.isArray(res.data[keys[0]])) {
-          setPlans(
-            res.data[keys[0]].map((p: any) => ({
-              ...p,
-              plan_id: String(p.plan_id),
-              price: Math.floor(Number(p.price)),
-            }))
-          );
-        } else {
-          setPlans([]);
-        }
-      } else {
+
+      const rawPlans: Plan[] =
+        res?.data && typeof res.data === "object"
+          ? (() => {
+              const keys = Object.keys(res.data);
+              if (keys.length > 0 && Array.isArray(res.data[keys[0]])) {
+                return res.data[keys[0]].map((p: any) => ({
+                  ...p,
+                  plan_id: String(p.plan_id),
+                  price: Math.floor(Number(p.price)),
+                }));
+              }
+              return [];
+            })()
+          : [];
+
+      if (rawPlans.length === 0) {
         setPlans([]);
+        return;
       }
+
+      const uniquePrices = Array.from(
+        new Set(
+          rawPlans
+            .map((p) => p.price)
+            .filter((price) => Number.isFinite(price) && price > 0)
+        )
+      );
+
+      let priceMap = new Map<number, number>();
+      try {
+        const batchRes = await callEdgeFunction<any>("purchase", {
+          action: "get_final_prices",
+          service: key,
+          base_prices: uniquePrices,
+        });
+        const entries =
+          batchRes?.prices && typeof batchRes.prices === "object"
+            ? Object.entries(batchRes.prices)
+            : [];
+        priceMap = new Map<number, number>(
+          entries
+            .map(([baseKey, info]: [string, any]) => {
+              const baseNum = Number(baseKey);
+              const finalNum = Number(info?.final_price);
+              if (!Number.isFinite(baseNum) || !Number.isFinite(finalNum) || finalNum <= 0) {
+                return null;
+              }
+              return [baseNum, Math.floor(finalNum)] as const;
+            })
+            .filter((item): item is readonly [number, number] => item !== null)
+        );
+      } catch {
+        priceMap = new Map<number, number>();
+      }
+
+      if (planRequestId.current !== reqId) return;
+
+      setPlans(
+        rawPlans.map((p) => ({
+          ...p,
+          wholesale_price: p.price,
+          price: priceMap.get(p.price) ?? p.price,
+        }))
+      );
     } catch (err: any) {
       if (planRequestId.current === reqId) {
         setPlans([]);
@@ -807,7 +857,8 @@ function PurchasePage() {
   const basePriceForQuery = useMemo(() => {
     if (!cfg) return 0;
     if (cfg.showPlans) {
-      return Math.floor(Number(plans.find((pl) => String(pl.plan_id) === planId)?.price ?? 0));
+      const selected = plans.find((pl) => String(pl.plan_id) === planId);
+      return Math.floor(Number(selected?.wholesale_price ?? selected?.price ?? 0));
     }
     if (key === "education") return educationPrice?.total_amount || 0;
     return Math.floor(Number(amount || 0));
@@ -958,9 +1009,10 @@ function PurchasePage() {
         }
       }
       if (cfg.showPlans) {
+        const selected = plans.find((p) => String(p.plan_id) === String(planId));
         payload.plan_id = String(planId);
         payload.plan_type = selectedCategory;
-        payload.amount = Math.floor(Number(plans.find((p) => String(p.plan_id) === String(planId))?.price ?? 0));
+        payload.amount = Math.floor(Number(selected?.wholesale_price ?? selected?.price ?? 0));
       }
       if (cfg.showAmount && key !== "data") {
         if (key === "education") payload.quantity = Math.floor(Number(amount));
