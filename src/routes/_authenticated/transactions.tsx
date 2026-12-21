@@ -1,7 +1,7 @@
 // src/routes/_authenticated/transactions.tsx
 import { createFileRoute, Link } from "@tanstack/react-router";
-import { useQuery } from "@tanstack/react-query";
-import { useMemo, useState, useEffect, useRef } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMemo, useState, useEffect, useRef, useCallback } from "react";
 import {
   X, Search, ArrowDownLeft, ArrowUpRight, Receipt,
   Filter, Loader2, Download, ArrowDownCircle, ArrowUpCircle,
@@ -61,6 +61,21 @@ type ServiceFilter =
   | "transfer_sent"
   | "transfer_received"
   | "refund";
+
+const GSUBZ_POLL_TYPES = new Set([
+  "games",
+  "game_topup",
+  "gift_cards",
+  "esim",
+  "epins",
+  "sms",
+  "flights",
+  "store",
+  "education",
+]);
+
+const POLL_INTERVAL_MS = 12_000;
+const MAX_POLL_ATTEMPTS_PER_TX = 15;
 
 const SERVICE_FILTERS: { value: ServiceFilter; label: string }[] = [
   { value: "all", label: "All Types" },
@@ -152,6 +167,42 @@ function isIncomingTx(tx: Tx): boolean {
     t === "withdrawal_refund" ||
     t === "refund"
   );
+}
+
+function isGsubzProcessingTx(tx: Tx): boolean {
+  const status = String(tx.status ?? "").trim().toLowerCase();
+  if (status !== "processing") return false;
+  const provider = String(tx.metadata?.provider ?? tx.meta?.provider ?? "").trim().toUpperCase();
+  const type = String(tx.type ?? "").trim().toLowerCase();
+  return provider === "GSUBZ" || GSUBZ_POLL_TYPES.has(type);
+}
+
+function resolveGsubzCategory(tx: Tx): string {
+  const metaCategory = String(tx.metadata?.category ?? tx.meta?.category ?? "").trim().toLowerCase();
+  if (metaCategory) return metaCategory;
+  const type = String(tx.type ?? "").trim().toLowerCase();
+  if (type === "game_topup") return "games";
+  return type || "games";
+}
+
+function extractRemoteStatus(resp: Record<string, any>): string {
+  const raw = String(
+    resp?.orderStatus ??
+      resp?.esimStatus ??
+      resp?.status ??
+      resp?.data?.orderStatus ??
+      resp?.data?.status ??
+      "",
+  )
+    .trim()
+    .toLowerCase();
+
+  if (raw === "refunded" || raw === "cancelled" || raw === "canceled") return "refunded";
+  if (raw === "failed" || raw === "error") return "failed";
+  if (raw === "completed" || raw === "active" || raw === "successful" || raw === "success") {
+    return "completed";
+  }
+  return "processing";
 }
 
 function getTxTypeLabel(tx: Tx): string {
@@ -247,12 +298,16 @@ function formatCodeEntry(entry: unknown): string {
 
 function TransactionsPage() {
   const { user } = useAuth();
+  const queryClient = useQueryClient();
   const [receipt, setReceipt] = useState<Tx | null>(null);
   const [q, setQ] = useState("");
   const [filter, setFilter] = useState<StatusFilter>("all");
   const [serviceFilter, setServiceFilter] = useState<ServiceFilter>("all");
   const [dateFilter, setDateFilter] = useState<DateFilter>("all");
   const [showFilters, setShowFilters] = useState(false);
+  const [pollingTxIds, setPollingTxIds] = useState<Record<string, boolean>>({});
+  const pollAttemptsRef = useRef>(new Map());
+  const pollInFlightRef = useRef<Set<string>>(new Set());
 
   const { data, isLoading, error, refetch } = useQuery({
     queryKey: ["transactions", user?.id],
@@ -272,6 +327,140 @@ function TransactionsPage() {
       return ((data as Tx[]) ?? []).filter((t) => !isHiddenWalletLedgerTx(t));
     },
   });
+
+  const processingGsubzTxs = useMemo(
+    () => (data ?? []).filter((tx) => isGsubzProcessingTx(tx)),
+    [data],
+  );
+
+  const pollSingleOrder = useCallback(
+    async (tx: Tx) => {
+      if (!user?.id || pollInFlightRef.current.has(tx.id)) return;
+      const attempts = pollAttemptsRef.current.get(tx.id) ?? 0;
+      if (attempts >= MAX_POLL_ATTEMPTS_PER_TX) return;
+
+      pollInFlightRef.current.add(tx.id);
+      pollAttemptsRef.current.set(tx.id, attempts + 1);
+      setPollingTxIds((prev) => ({ ...prev, [tx.id]: true }));
+
+      try {
+        const category = resolveGsubzCategory(tx);
+        const requestID =
+          tx.metadata?.client_reference ??
+          tx.meta?.client_reference ??
+          tx.reference ??
+          undefined;
+        const orderID =
+          tx.metadata?.supplier_order_id ??
+          tx.meta?.supplier_order_id ??
+          undefined;
+        const transactionID = tx.reference ?? undefined;
+
+        const { data: resp, error: fnErr } = await supabase.functions.invoke(
+          "gsubz-purchase",
+          {
+            body: {
+              action: "status",
+              category,
+              requestID,
+              orderID,
+              transactionID,
+              order_id: orderID,
+            },
+          },
+        );
+        if (fnErr || !resp || typeof resp !== "object") return;
+
+        const remoteStatus = extractRemoteStatus(resp as Record<string, any>);
+        if (remoteStatus === "processing") return;
+
+        const codes = Array.isArray((resp as any).codes) ? (resp as any).codes : [];
+        const pins = Array.isArray((resp as any).pins) ? (resp as any).pins : [];
+        const esim =
+          (resp as any).iccid || (resp as any).activationCode || (resp as any).qrCodeUrl
+            ? {
+                iccid: (resp as any).iccid ?? null,
+                activationCode: (resp as any).activationCode ?? null,
+                qrCodeUrl: (resp as any).qrCodeUrl ?? null,
+              }
+            : null;
+
+        const nextTxStatus =
+          remoteStatus === "completed"
+            ? "success"
+            : remoteStatus === "refunded"
+              ? "refunded"
+              : "failed";
+
+        const nextMeta = {
+          ...(tx.metadata ?? {}),
+          provider: "GSUBZ",
+          ...(pins.length > 0 ? { pins } : {}),
+          ...(codes.length > 0 ? { codes } : {}),
+          ...(esim ? { esim } : {}),
+        };
+
+        await supabase
+          .from("transactions")
+          .update({
+            status: nextTxStatus,
+            metadata: nextMeta,
+          })
+          .eq("id", tx.id)
+          .eq("user_id", user.id);
+
+        pollAttemptsRef.current.delete(tx.id);
+
+        const updatedTx: Tx = {
+          ...tx,
+          status: nextTxStatus,
+          metadata: nextMeta,
+        };
+
+        setReceipt((current) => (current?.id === tx.id ? updatedTx : current));
+
+        await queryClient.invalidateQueries({ queryKey: ["transactions", user.id] });
+        if (nextTxStatus === "refunded") {
+          await queryClient.invalidateQueries({ queryKey: ["wallet", user.id] });
+          toast.info(`${getTxTypeLabel(tx)} was refunded to your wallet.`);
+        } else if (nextTxStatus === "success") {
+          toast.success(`${getTxTypeLabel(tx)} completed.`);
+        }
+      } catch {
+        // Ignore transient network errors during background polling
+      } finally {
+        pollInFlightRef.current.delete(tx.id);
+        setPollingTxIds((prev) => {
+          const copy = { ...prev };
+          delete copy[tx.id];
+          return copy;
+        });
+      }
+    },
+    [queryClient, user?.id],
+  );
+
+  useEffect(() => {
+    if (!user?.id || processingGsubzTxs.length === 0) return;
+
+    const activeIds = new Set(processingGsubzTxs.map((t) => t.id));
+    for (const key of pollAttemptsRef.current.keys()) {
+      if (!activeIds.has(key)) pollAttemptsRef.current.delete(key);
+    }
+
+    const runDuePolls = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      for (const tx of processingGsubzTxs) {
+        const attempts = pollAttemptsRef.current.get(tx.id) ?? 0;
+        if (attempts < MAX_POLL_ATTEMPTS_PER_TX) {
+          void pollSingleOrder(tx);
+        }
+      }
+    };
+
+    const timer = window.setInterval(runDuePolls, POLL_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [user?.id, processingGsubzTxs, pollSingleOrder]);
 
   const filtered = useMemo(() => {
     if (!data) return [];
@@ -423,6 +612,30 @@ function TransactionsPage() {
     <div className="mx-auto max-w-3xl pb-16">
       <PageHeader eyebrow="History" title="Transactions" subtitle="Every top-up, purchase, and reward." />
 
+      {processingGsubzTxs.length > 0 && (
+        <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+          <div className="flex items-center gap-2">
+            <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-300" />
+            <span>
+              Checking status for {processingGsubzTxs.length} processing{" "}
+              {processingGsubzTxs.length === 1 ? "order" : "orders"} until completed or refunded.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              for (const tx of processingGsubzTxs) {
+                pollAttemptsRef.current.set(tx.id, 0);
+                void pollSingleOrder(tx);
+              }
+            }}
+            className="shrink-0 font-semibold text-amber-300 hover:underline"
+          >
+            Check now
+          </button>
+        </div>
+      )}
+
       <div className="mb-4 grid grid-cols-2 gap-3">
         <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 p-4">
           <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -548,7 +761,7 @@ function TransactionsPage() {
                   const badge = status.includes("fail") ? "bg-destructive/15 text-destructive"
                     : status.includes("pend") || status.includes("process") ? "bg-warning/15 text-warning"
                     : "bg-success/15 text-success";
-                  const statusLabel = getStatusBadgeLabel(tx);
+                  const statusLabel = pollingTxIds[tx.id] ? "Syncing..." : getStatusBadgeLabel(tx);
                   const providerName = tx.metadata?.provider || tx.meta?.provider || "";
                   const eventTitle = tx.metadata?.event_title || tx.meta?.event_title || "";
                   const tierName = tx.metadata?.tier_name || tx.meta?.tier_name || "";
