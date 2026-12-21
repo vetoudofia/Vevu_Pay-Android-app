@@ -12,6 +12,13 @@ import {
   Dice6,
   GraduationCap,
   Ticket,
+  Gamepad2,
+  Gift,
+  Smartphone,
+  KeyRound,
+  MessageSquare,
+  Plane,
+  ShoppingBag,
   ChevronLeft,
   ChevronRight,
   SlidersHorizontal,
@@ -33,7 +40,14 @@ type InsightCategoryKey =
   | "tv"
   | "bet"
   | "education"
-  | "ticket_purchase";
+  | "ticket_purchase"
+  | "games"
+  | "gift_cards"
+  | "esim"
+  | "epins"
+  | "sms"
+  | "flights"
+  | "store";
 
 interface SpendingInsightRow {
   id: string;
@@ -131,9 +145,86 @@ const CATEGORY_CONFIG: Record<
     actionTo: "/events",
     actionLabel: "Browse Events",
   },
+  games: {
+    label: "Game Top-Ups",
+    subtitle: "Diamonds, UC, CP & in-game packs",
+    stroke: "#fb7185",
+    barClass: "bg-rose-400",
+    iconBg: "bg-rose-500/15 text-rose-300 border-rose-500/30",
+    icon: Gamepad2,
+    actionTo: "/all-services",
+    actionLabel: "Top Up Games",
+  },
+  gift_cards: {
+    label: "Gift Cards",
+    subtitle: "Digital vouchers & regional cards",
+    stroke: "#f97316",
+    barClass: "bg-orange-400",
+    iconBg: "bg-orange-500/15 text-orange-300 border-orange-500/30",
+    icon: Gift,
+    actionTo: "/all-services",
+    actionLabel: "Buy Gift Card",
+  },
+  esim: {
+    label: "eSIM",
+    subtitle: "Travel & international data eSIMs",
+    stroke: "#38bdf8",
+    barClass: "bg-sky-400",
+    iconBg: "bg-sky-500/15 text-sky-300 border-sky-500/30",
+    icon: Smartphone,
+    actionTo: "/all-services",
+    actionLabel: "Get eSIM",
+  },
+  epins: {
+    label: "ePINs",
+    subtitle: "Recharge PIN batches",
+    stroke: "#c084fc",
+    barClass: "bg-violet-400",
+    iconBg: "bg-violet-500/15 text-violet-300 border-violet-500/30",
+    icon: KeyRound,
+    actionTo: "/all-services",
+    actionLabel: "Generate ePIN",
+  },
+  sms: {
+    label: "Bulk SMS",
+    subtitle: "Sender ID & campaign messaging",
+    stroke: "#4ade80",
+    barClass: "bg-green-400",
+    iconBg: "bg-green-500/15 text-green-300 border-green-500/30",
+    icon: MessageSquare,
+    actionTo: "/all-services",
+    actionLabel: "Send SMS",
+  },
+  flights: {
+    label: "Flights",
+    subtitle: "Domestic & international bookings",
+    stroke: "#facc15",
+    barClass: "bg-yellow-400",
+    iconBg: "bg-yellow-500/15 text-yellow-300 border-yellow-500/30",
+    icon: Plane,
+    actionTo: "/all-services",
+    actionLabel: "Book Flight",
+  },
+  store: {
+    label: "Store",
+    subtitle: "Marketplace items & shipping",
+    stroke: "#94a3b8",
+    barClass: "bg-slate-400",
+    iconBg: "bg-slate-500/15 text-slate-300 border-slate-500/30",
+    icon: ShoppingBag,
+    actionTo: "/all-services",
+    actionLabel: "Shop Store",
+  },
 };
 
 const ALL_CATEGORIES = Object.keys(CATEGORY_CONFIG) as InsightCategoryKey[];
+
+function normalizeInsightCategory(raw: unknown): InsightCategoryKey | null {
+  const key = String(raw ?? "").trim().toLowerCase();
+  if (key === "game_topup") return "games";
+  if (key in CATEGORY_CONFIG) return key as InsightCategoryKey;
+  return null;
+}
 
 function toMonthKey(date: Date): string {
   const year = date.getFullYear();
@@ -222,10 +313,11 @@ function SpendingInsightsPage() {
     let totalCount = 0;
 
     for (const row of rows) {
-      if (!byCategory.has(row.category)) continue;
+      const normalized = normalizeInsightCategory(row.category);
+      if (!normalized) continue;
       const amt = Math.max(0, Number(row.total_amount) || 0);
       const cnt = Math.max(0, Number(row.transaction_count) || 0);
-      const entry = byCategory.get(row.category)!;
+      const entry = byCategory.get(normalized)!;
 
       entry.amount += amt;
       entry.count += cnt;
@@ -269,14 +361,12 @@ function SpendingInsightsPage() {
   const isOverBudget = budgetCap > 0 && summary.totalSpend > budgetCap;
   const isNearBudget = budgetCap > 0 && !isOverBudget && budgetUsagePct >= 80;
 
-  // Donut geometry
   const radius = 54;
   const circumference = 2 * Math.PI * radius;
   let accumulatedLength = 0;
 
   return (
     <div className="space-y-6 pb-20">
-      {/* Top Bar */}
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <Link
@@ -297,7 +387,6 @@ function SpendingInsightsPage() {
           </div>
         </div>
 
-        {/* Month Selector */}
         <div className="flex items-center gap-1 rounded-2xl border border-slate-800 bg-slate-900/90 px-2 py-1.5">
           <button
             type="button"
@@ -322,7 +411,6 @@ function SpendingInsightsPage() {
         </div>
       </div>
 
-      {/* Total Spend + Donut Overview Card */}
       <section className="relative overflow-hidden rounded-3xl border border-slate-800/80 bg-gradient-to-br from-slate-900 via-slate-950 to-slate-900 p-5 shadow-2xl">
         <div className="pointer-events-none absolute -right-10 -top-10 h-40 w-40 rounded-full bg-cyan-500/10 blur-2xl" />
         <div className="pointer-events-none absolute -bottom-12 -left-10 h-40 w-40 rounded-full bg-purple-600/10 blur-2xl" />
@@ -350,7 +438,6 @@ function SpendingInsightsPage() {
             </p>
           </div>
 
-          {/* Donut Ring */}
           <div className="relative mx-auto flex h-36 w-36 shrink-0 items-center justify-center sm:mx-0">
             <svg viewBox="0 0 140 140" className="h-36 w-36 -rotate-90">
               <circle
@@ -396,7 +483,6 @@ function SpendingInsightsPage() {
         </div>
       </section>
 
-      {/* Monthly Budget Control Card */}
       <section className="rounded-3xl border border-slate-800/80 bg-slate-900/70 p-4 shadow-lg space-y-3">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -497,12 +583,11 @@ function SpendingInsightsPage() {
         ) : (
           <p className="flex items-center gap-2 text-xs text-slate-400">
             <ShieldCheck className="h-4 w-4 shrink-0 text-cyan-400" />
-            Set a monthly target to monitor how much goes toward airtime, data, bills, subscriptions, and event tickets.
+            Set a monthly target to monitor how much goes toward airtime, data, bills, games, gift cards, and event tickets.
           </p>
         )}
       </section>
 
-      {/* Category Breakdown */}
       <section className="space-y-3">
         <div className="flex items-center justify-between">
           <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
