@@ -400,26 +400,17 @@ function TransactionsPage() {
           ...(esim ? { esim } : {}),
         };
 
-        await supabase
-          .from("transactions")
-          .update({
-            status: nextTxStatus,
-            metadata: nextMeta,
-          })
-          .eq("id", tx.id)
-          .eq("user_id", user.id);
-
         pollAttemptsRef.current.delete(tx.id);
 
-        const updatedTx: Tx = {
-          ...tx,
-          status: nextTxStatus,
-          metadata: nextMeta,
-        };
-
-        setReceipt((current) => (current?.id === tx.id ? updatedTx : current));
+        setReceipt((current) =>
+          current?.id === tx.id
+            ? { ...current, status: nextTxStatus, metadata: nextMeta }
+            : current,
+        );
 
         await queryClient.invalidateQueries({ queryKey: ["transactions", user.id] });
+        await refetch();
+
         if (nextTxStatus === "refunded") {
           await queryClient.invalidateQueries({ queryKey: ["wallet", user.id] });
           toast.info(`${getTxTypeLabel(tx)} was refunded to your wallet.`);
@@ -437,7 +428,7 @@ function TransactionsPage() {
         });
       }
     },
-    [queryClient, user?.id],
+    [queryClient, refetch, user?.id],
   );
 
   useEffect(() => {
@@ -705,7 +696,7 @@ function TransactionsPage() {
             <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5 block">Date Range</label>
             <div className="flex flex-wrap gap-1.5">
               {DATE_FILTERS.map((f) => (
-                <button key={f.value} type="button" onClick={() => setDateFilter(f.value)}
+                <button key={f} type="button" onClick={() => setDateFilter(f.value)}
                   className={`chip transition ${dateFilter === f.value ? "bg-primary text-primary-foreground" : "bg-secondary/50 text-muted-foreground hover:text-foreground"}`}>
                   {f.label}
                 </button>
