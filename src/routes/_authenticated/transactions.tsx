@@ -48,14 +48,29 @@ type ServiceFilter =
   | "electricity"
   | "bet"
   | "education"
+  | "game_topup"
+  | "gift_cards"
+  | "esim"
+  | "epins"
+  | "sms"
+  | "flights"
+  | "store"
   | "cashback"
   | "referral_bonus"
   | "signup_bonus"
   | "transfer_sent"
-  | "transfer_received";
+  | "transfer_received"
+  | "refund";
 
 const SERVICE_FILTERS: { value: ServiceFilter; label: string }[] = [
   { value: "all", label: "All Types" },
+  { value: "game_topup", label: "Game Top-Ups" },
+  { value: "gift_cards", label: "Gift Cards" },
+  { value: "esim", label: "eSIM" },
+  { value: "epins", label: "ePINs" },
+  { value: "sms", label: "Bulk SMS" },
+  { value: "flights", label: "Flights" },
+  { value: "store", label: "Store" },
   { value: "ticket_purchase", label: "Ticket Purchases" },
   { value: "ticket_refund", label: "Ticket Refunds" },
   { value: "withdrawal", label: "Withdrawals & Refunds" },
@@ -69,6 +84,7 @@ const SERVICE_FILTERS: { value: ServiceFilter; label: string }[] = [
   { value: "education", label: "Exam Pins" },
   { value: "cashback", label: "Cashback" },
   { value: "referral_bonus", label: "Referral Bonus" },
+  { value: "refund", label: "Refunds" },
 ];
 
 const DATE_FILTERS: { value: DateFilter; label: string }[] = [
@@ -85,6 +101,14 @@ const SERVICE_LABELS: Record<string, string> = {
   electricity: "Electricity",
   bet: "Betting",
   education: "Exam Pin",
+  games: "Game Top-Up",
+  game_topup: "Game Top-Up",
+  gift_cards: "Gift Card",
+  esim: "eSIM",
+  epins: "ePINs",
+  sms: "Bulk SMS",
+  flights: "Flights",
+  store: "Store",
   ticket_purchase: "Ticket Purchase",
   ticket_refund: "Ticket Refund",
   cashback: "Cashback",
@@ -131,8 +155,9 @@ function isIncomingTx(tx: Tx): boolean {
 }
 
 function getTxTypeLabel(tx: Tx): string {
-  if (SERVICE_LABELS[tx.type]) {
-    return SERVICE_LABELS[tx.type];
+  const key = String(tx.type || "").trim().toLowerCase();
+  if (SERVICE_LABELS[key]) {
+    return SERVICE_LABELS[key];
   }
   const ref = String(tx.reference || "").trim();
   if (ref.startsWith("vvp_wd_") && ref.endsWith("-refund")) {
@@ -207,16 +232,15 @@ function getTxNarration(tx: Tx): string {
   return typeof candidate === "string" ? candidate.trim() : "";
 }
 
-function formatPinDisplay(pinEntry: unknown): string {
-  if (typeof pinEntry === "string" || typeof pinEntry === "number") {
-    return String(pinEntry);
+function formatCodeEntry(entry: unknown): string {
+  if (typeof entry === "string" || typeof entry === "number") {
+    return String(entry);
   }
-  if (pinEntry && typeof pinEntry === "object") {
-    const record = pinEntry as Record<string, unknown>;
-    const pinVal = record.pin ?? record.token ?? record.code ?? record.serial;
-    if (typeof pinVal === "string" || typeof pinVal === "number") {
-      return String(pinVal);
-    }
+  if (entry && typeof entry === "object") {
+    const rec = entry as Record<string, unknown>;
+    const code = rec.pin ?? rec.token ?? rec.code ?? rec.serial ?? rec.voucher;
+    const serial = rec.serial && rec.serial !== code ? ` (Serial: ${String(rec.serial)})` : "";
+    if (code !== undefined && code !== null) return `${String(code)}${serial}`;
   }
   return "Available in receipt";
 }
@@ -275,6 +299,8 @@ function TransactionsPage() {
       if (serviceFilter !== "all") {
         if (serviceFilter === "withdrawal") {
           if (!isWithdrawalTx(t)) return false;
+        } else if (serviceFilter === "game_topup") {
+          if (t.type !== "game_topup" && t.type !== "games") return false;
         } else if (t.type !== serviceFilter) {
           return false;
         }
@@ -534,10 +560,13 @@ function TransactionsPage() {
                         `${eventTitle}${tierName ? ` · ${tierName}` : ""}${
                           qty > 0 ? ` (${qty} ${qty === 1 ? "ticket" : "tickets"})` : ""
                         }`
-                      : providerName;
+                      : tx.plan_name || providerName;
                   const pinsList = tx.metadata?.pins || tx.meta?.pins || [];
-                  const hasPins = tx.type === "education" && Array.isArray(pinsList) && pinsList.length > 0;
-                  const pinCount = hasPins ? pinsList.length : 0;
+                  const codesList = tx.metadata?.codes || tx.meta?.codes || [];
+                  const isCompleted = status === "success" || status === "completed";
+                  const hasPins = isCompleted && Array.isArray(pinsList) && pinsList.length > 0;
+                  const hasCodes = isCompleted && Array.isArray(codesList) && codesList.length > 0;
+                  const hasEsim = isCompleted && Boolean(tx.metadata?.esim || tx.meta?.esim);
                   const cashbackUsed = Number(tx.metadata?.cashback_used || tx.meta?.cashback_used || 0);
                   const postBalance = !status.includes("fail") ? getBalanceAfter(tx) : null;
 
@@ -563,7 +592,17 @@ function TransactionsPage() {
                           )}
                           {hasPins && (
                             <p className="mt-0.5 text-xs font-mono text-primary">
-                              🔑 {pinCount} pin{pinCount > 1 ? 's' : ''} available in receipt
+                              🔑 {pinsList.length} pin{pinsList.length > 1 ? "s" : ""} available in receipt
+                            </p>
+                          )}
+                          {hasCodes && (
+                            <p className="mt-0.5 text-xs font-mono text-primary">
+                              🎟️ {codesList.length} code{codesList.length > 1 ? "s" : ""} available in receipt
+                            </p>
+                          )}
+                          {hasEsim && (
+                            <p className="mt-0.5 text-xs font-mono text-primary">
+                              📶 eSIM details available in receipt
                             </p>
                           )}
                         </div>
@@ -711,8 +750,10 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
   const totalBillAmount = Math.abs(numericAmount) + cashbackUsed;
   const cashbackPercentage = totalBillAmount > 0 ? Math.round((cashbackUsed / totalBillAmount) * 100) : 0;
 
-  const pins = tx.metadata?.pins || tx.meta?.pins || [];
-  const isEducation = tx.type === "education";
+  const isFinalCompleted = status === "success" || status === "completed";
+  const pins = isFinalCompleted ? (tx.metadata?.pins || tx.meta?.pins || []) : [];
+  const codes = isFinalCompleted ? (tx.metadata?.codes || tx.meta?.codes || []) : [];
+  const esim = isFinalCompleted ? (tx.metadata?.esim || tx.meta?.esim || null) : null;
 
   useEffect(() => {
     const handleEscape = (e: KeyboardEvent) => {
@@ -924,16 +965,38 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
             </div>
           </div>
 
-          {isEducation && Array.isArray(pins) && pins.length > 0 && (
+          {Array.isArray(pins) && pins.length > 0 && (
             <div className="space-y-2 rounded-2xl border border-teal-500/30 bg-teal-500/10 p-4">
-              <p className="text-xs font-bold uppercase tracking-wider text-teal-300">Exam PINs Generated ({pins.length})</p>
+              <p className="text-xs font-bold uppercase tracking-wider text-teal-300">PINs Generated ({pins.length})</p>
               <div className="space-y-1.5 max-h-40 overflow-y-auto">
                 {pins.map((p: any, idx: number) => (
                   <div key={idx} className="flex items-center justify-between bg-slate-900 p-2 rounded-xl border border-slate-800 text-xs font-mono text-slate-100">
-                    <span>Pin: <strong>{formatPinDisplay(p)}</strong></span>
+                    <span>Pin: <strong>{formatCodeEntry(p)}</strong></span>
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+
+          {Array.isArray(codes) && codes.length > 0 && (
+            <div className="space-y-2 rounded-2xl border border-teal-500/30 bg-teal-500/10 p-4">
+              <p className="text-xs font-bold uppercase tracking-wider text-teal-300">Redemption Codes ({codes.length})</p>
+              <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                {codes.map((c: any, idx: number) => (
+                  <div key={idx} className="flex items-center justify-between bg-slate-900 p-2 rounded-xl border border-slate-800 text-xs font-mono text-slate-100">
+                    <span>Code: <strong>{formatCodeEntry(c)}</strong></span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {esim && (
+            <div className="space-y-1.5 rounded-2xl border border-teal-500/30 bg-teal-500/10 p-4 text-xs font-mono text-slate-100">
+              <p className="font-sans text-xs font-bold uppercase tracking-wider text-teal-300">eSIM Activation</p>
+              {esim.iccid && <p>ICCID: <strong>{esim.iccid}</strong></p>}
+              {esim.activationCode && <p className="break-all">Activation: <strong>{esim.activationCode}</strong></p>}
+              {esim.qrCodeUrl && <p className="break-all">QR URL: <strong>{esim.qrCodeUrl}</strong></p>}
             </div>
           )}
 
