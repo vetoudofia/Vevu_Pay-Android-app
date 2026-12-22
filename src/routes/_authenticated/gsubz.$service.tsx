@@ -13,7 +13,6 @@ import { PageHeader } from "@/components/PageHeader";
 import { SuccessScreen } from "@/components/SuccessScreen";
 import { ErrorPopup } from "@/components/ErrorPopup";
 
-// ── Types ────────────────────────────────────────────────────────────
 type GsubzService = "games" | "gift_cards" | "esim" | "education";
 
 type Game = {
@@ -97,7 +96,6 @@ type PreviewData = {
   amount_charged_ngn: number;
 };
 
-// ── Config ───────────────────────────────────────────────────────────
 const GSUBZ_CONFIG: Record<GsubzService, {
   label: string;
   blurb: string;
@@ -109,7 +107,6 @@ const GSUBZ_CONFIG: Record<GsubzService, {
   education: { label: "Exam Pins", blurb: "WAEC, NECO, NABTEB and JAMB pins.", Icon: GraduationCap },
 };
 
-// ── Helpers ──────────────────────────────────────────────────────────
 const getCleanErrorMessage = (err: any): string => {
   if (!err) return "An unknown error occurred";
   if (typeof err === "string") {
@@ -144,9 +141,6 @@ const createReference = (category: string) => {
   return `vvp_${category}_${suffix}`;
 };
 
-// GET helper for `gsubz-catalogue-list`. Uses fetch directly because the
-// catalogue browse endpoints are GET-with-query-params, and callEdgeFunction
-// is POST-only.
 async function callCatalogue(params: Record<string, string>): Promise<any> {
   const { data: { session } } = await supabase.auth.getSession();
   if (!session) throw new Error("Not authenticated");
@@ -181,13 +175,11 @@ async function callCatalogue(params: Record<string, string>): Promise<any> {
   return res.json();
 }
 
-// ── Route ────────────────────────────────────────────────────────────
 export const Route = createFileRoute("/_authenticated/gsubz/$service")({
   head: ({ params }) => ({ meta: [{ title: `Buy ${params.service} — VevuPay` }] }),
   component: PurchaseGsubzPage,
 });
 
-// ── Main page ────────────────────────────────────────────────────────
 function PurchaseGsubzPage() {
   const { service } = Route.useParams();
   const key = service as GsubzService;
@@ -212,7 +204,6 @@ function PurchaseGsubzPage() {
   const [preparingPin, setPreparingPin] = useState(false);
   const pinInputRef = useRef<HTMLInputElement>(null);
 
-  // Reset all shared state when the service route changes
   useEffect(() => {
     setPinContext(null);
     setShowPin(false);
@@ -228,7 +219,7 @@ function PurchaseGsubzPage() {
       const res = await callEdgeFunction<any>("get-transaction-pin-status", {});
       return res?.hasPin === true;
     } catch {
-      return true; // assume present; backend will reject if not
+      return true;
     }
   };
 
@@ -236,7 +227,6 @@ function PurchaseGsubzPage() {
     if (preparingPin || submitting) return;
     setPreparingPin(true);
     try {
-      // Check PIN status first — no point previewing if user can't pay
       const hasPin = await checkHasPin();
       if (!hasPin) {
         setPinSetupPromptOpen(true);
@@ -301,9 +291,7 @@ function PurchaseGsubzPage() {
         return;
       }
 
-      const cleanMsg = getCleanErrorMessage(
-        res?.error || res?.message || "Purchase failed",
-      );
+      const cleanMsg = getCleanErrorMessage(res?.error || res?.message || "Purchase failed");
 
       if (cleanMsg.toLowerCase().includes("pin")) {
         setPin("");
@@ -509,7 +497,14 @@ function GamesFlow({
         fields,
       });
 
-      if (res?.status === "successful" || res?.code === 200) {
+      // Backend now always returns 200 with the GSUBZ body. Decide by status.
+      const ok =
+        res?.status === "successful" ||
+        res?.description === "PLAYER_FOUND" ||
+        res?.code === 200 ||
+        res?.code === "200";
+
+      if (ok) {
         setValidated({
           name: res.playerName ?? undefined,
           region: res.region ?? undefined,
@@ -518,7 +513,10 @@ function GamesFlow({
         toast.success(res.playerName ? `Verified: ${res.playerName}` : "Player verified");
       } else {
         setValidationError(
-          res?.api_response || res?.message || "Could not verify this player ID",
+          res?.api_response ||
+          res?.description ||
+          res?.message ||
+          "Could not verify this player ID. Please check and try again.",
         );
         setValidated({ ok: false });
       }
@@ -567,7 +565,6 @@ function GamesFlow({
     }
   };
 
-  // Step 1 — Browse
   if (step === 1) {
     return (
       <div className="space-y-4">
@@ -629,7 +626,6 @@ function GamesFlow({
     );
   }
 
-  // Step 2 — Select product line / product
   if (step === 2 && selectedGame) {
     return (
       <div className="space-y-4">
@@ -730,7 +726,6 @@ function GamesFlow({
     );
   }
 
-  // Step 3 — Player ID form
   if (step === 3 && selectedProduct) {
     const { line, product } = selectedProduct;
     const needsValidation = line.requirements.length > 0;
@@ -1155,11 +1150,22 @@ function EsimFlow({
     return () => { cancelled = true; };
   }, [selectedCountry]);
 
+  // Dedupe countries by country+locationCode
+  const uniqueCountries = useMemo(() => {
+    const seen = new Set<string>();
+    return countries.filter((c) => {
+      const key = `${c.country.toLowerCase().trim()}|${c.locationCodes.toLowerCase().trim()}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+  }, [countries]);
+
   const filteredCountries = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    if (!q) return countries;
-    return countries.filter((c) => c.country.toLowerCase().includes(q));
-  }, [countries, searchQuery]);
+    if (!q) return uniqueCountries;
+    return uniqueCountries.filter((c) => c.country.toLowerCase().includes(q));
+  }, [uniqueCountries, searchQuery]);
 
   if (step === 1) {
     return (
@@ -1346,28 +1352,44 @@ function EducationFlow({
           </div>
         ) : (
           <div className="grid grid-cols-2 gap-3">
-            {services.map((svc) => (
-              <button
-                key={svc.serviceID}
-                type="button"
-                onClick={() => {
-                  setSelectedService(svc);
-                  setSelectedPlan(svc.plans.length === 1 ? svc.plans[0] : null);
-                  setStep(2);
-                }}
-                className="flex flex-col gap-2 rounded-2xl border border-border bg-secondary/60 p-4 text-left transition hover:border-primary/50 hover:bg-secondary"
-              >
-                <div className="grid h-12 w-12 place-items-center rounded-xl bg-primary/10 text-lg font-black text-primary">
-                  {svc.displayName.slice(0, 2).toUpperCase()}
-                </div>
-                <p className="text-sm font-bold text-foreground">{svc.displayName}</p>
-                {svc.min_price_ngn !== null && (
-                  <p className="text-xs font-semibold text-primary">
-                    from ₦{svc.min_price_ngn.toLocaleString()}
-                  </p>
-                )}
-              </button>
-            ))}
+            {services.map((svc) => {
+              const hasPlans = svc.plans.length > 0;
+              return (
+                <button
+                  key={svc.serviceID}
+                  type="button"
+                  disabled={!hasPlans}
+                  onClick={() => {
+                    if (!hasPlans) {
+                      toast.error(`${svc.displayName} is currently unavailable`);
+                      return;
+                    }
+                    setSelectedService(svc);
+                    setSelectedPlan(svc.plans.length === 1 ? svc.plans[0] : null);
+                    setStep(2);
+                  }}
+                  className={`flex flex-col gap-2 rounded-2xl border border-border bg-secondary/60 p-4 text-left transition ${
+                    hasPlans
+                      ? "hover:border-primary/50 hover:bg-secondary"
+                      : "opacity-50 cursor-not-allowed"
+                  }`}
+                >
+                  <div className="grid h-12 w-12 place-items-center rounded-xl bg-primary/10 text-lg font-black text-primary">
+                    {svc.displayName.slice(0, 2).toUpperCase()}
+                  </div>
+                  <p className="text-sm font-bold text-foreground">{svc.displayName}</p>
+                  {svc.min_price_ngn !== null ? (
+                    <p className="text-xs font-semibold text-primary">
+                      from ₦{svc.min_price_ngn.toLocaleString()}
+                    </p>
+                  ) : (
+                    <p className="text-xs font-semibold text-muted-foreground">
+                      Unavailable
+                    </p>
+                  )}
+                </button>
+              );
+            })}
           </div>
         )}
       </div>
@@ -1375,6 +1397,36 @@ function EducationFlow({
   }
 
   if (step === 2 && selectedService) {
+    // Safety guard — should not happen after the tile guard, but protects
+    // against stale state if services refreshed mid-flow.
+    if (selectedService.plans.length === 0) {
+      return (
+        <div className="space-y-4">
+          <button
+            type="button"
+            onClick={() => {
+              setSelectedService(null);
+              setSelectedPlan(null);
+              setPhone("");
+              setStep(1);
+            }}
+            className="inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline"
+          >
+            <ArrowLeft className="h-4 w-4" /> All exams
+          </button>
+          <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-6 text-center">
+            <p className="text-sm font-bold text-destructive">
+              {selectedService.displayName} is currently unavailable
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Our exam pin provider isn't returning plans for this service right now.
+              Please try a different exam or come back later.
+            </p>
+          </div>
+        </div>
+      );
+    }
+
     const cleanedPhone = validatePhone(phone);
     const canProceed = !!selectedPlan && !!cleanedPhone && !busy;
 
