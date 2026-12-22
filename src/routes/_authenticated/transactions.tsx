@@ -5,7 +5,7 @@ import { useMemo, useState, useEffect, useRef, useCallback } from "react";
 import {
   X, Search, ArrowDownLeft, ArrowUpRight, Receipt,
   Filter, Loader2, Download, ArrowDownCircle, ArrowUpCircle,
-  CheckCircle2, XCircle, Clock, Info, Gift, ShieldCheck
+  CheckCircle2, XCircle, Clock, Info, Gift, ShieldCheck, Copy, RefreshCw, KeyRound,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/hooks/use-auth";
@@ -51,6 +51,7 @@ type ServiceFilter =
   | "game_topup"
   | "gift_cards"
   | "esim"
+  | "premium"
   | "epins"
   | "sms"
   | "flights"
@@ -62,15 +63,13 @@ type ServiceFilter =
   | "transfer_received"
   | "refund";
 
-const GSUBZ_POLL_TYPES = new Set([
+// Categories handled by GSUBZ — these use gsubz-get-fulfilment for fulfilment
+// and gsubz-purchase action:"status" for polling.
+const GSUBZ_CATEGORIES = new Set([
   "games",
-  "game_topup",
   "gift_cards",
   "esim",
-  "epins",
-  "sms",
-  "flights",
-  "store",
+  "premium",
   "education",
 ]);
 
@@ -82,6 +81,8 @@ const SERVICE_FILTERS: { value: ServiceFilter; label: string }[] = [
   { value: "game_topup", label: "Game Top-Ups" },
   { value: "gift_cards", label: "Gift Cards" },
   { value: "esim", label: "eSIM" },
+  { value: "premium", label: "Premium" },
+  { value: "education", label: "Exam Pins" },
   { value: "epins", label: "ePINs" },
   { value: "sms", label: "Bulk SMS" },
   { value: "flights", label: "Flights" },
@@ -96,7 +97,6 @@ const SERVICE_FILTERS: { value: ServiceFilter; label: string }[] = [
   { value: "tv", label: "Cable TV" },
   { value: "electricity", label: "Electricity" },
   { value: "bet", label: "Betting" },
-  { value: "education", label: "Exam Pins" },
   { value: "cashback", label: "Cashback" },
   { value: "referral_bonus", label: "Referral Bonus" },
   { value: "refund", label: "Refunds" },
@@ -116,10 +116,12 @@ const SERVICE_LABELS: Record<string, string> = {
   electricity: "Electricity",
   bet: "Betting",
   education: "Exam Pin",
+  education_pin: "Exam Pin",
   games: "Game Top-Up",
   game_topup: "Game Top-Up",
   gift_cards: "Gift Card",
   esim: "eSIM",
+  premium: "Premium",
   epins: "ePINs",
   sms: "Bulk SMS",
   flights: "Flights",
@@ -130,7 +132,6 @@ const SERVICE_LABELS: Record<string, string> = {
   referral_bonus: "Referral Bonus",
   signup_bonus: "Signup Bonus",
   refund: "Refund",
-  education_pin: "Exam Pin",
   deposit: "Wallet Deposit",
   transfer_sent: "Transfer Sent",
   transfer_received: "Transfer Received",
@@ -169,17 +170,42 @@ function isIncomingTx(tx: Tx): boolean {
   );
 }
 
+// ---------------------------------------------------------------------
+// GSUBZ detection — new approach: rely on category + provider, not type
+// ---------------------------------------------------------------------
+function getGsubzCategory(tx: Tx): string | null {
+  const metaCategory = String(
+    tx.metadata?.category ?? tx.meta?.category ?? "",
+  )
+    .trim()
+    .toLowerCase();
+  if (GSUBZ_CATEGORIES.has(metaCategory)) return metaCategory;
+
+  const type = String(tx.type ?? "").trim().toLowerCase();
+  if (type === "game_topup") return "games";
+  if (GSUBZ_CATEGORIES.has(type)) return type;
+  return null;
+}
+
+function isGsubzTransaction(tx: Tx): boolean {
+  const provider = String(
+    tx.metadata?.provider ?? tx.meta?.provider ?? "",
+  )
+    .trim()
+    .toUpperCase();
+  if (provider === "GSUBZ") return true;
+  return getGsubzCategory(tx) !== null;
+}
+
 function isGsubzProcessingTx(tx: Tx): boolean {
   const status = String(tx.status ?? "").trim().toLowerCase();
   if (status !== "processing") return false;
-  const provider = String(tx.metadata?.provider ?? tx.meta?.provider ?? "").trim().toUpperCase();
-  const type = String(tx.type ?? "").trim().toLowerCase();
-  return provider === "GSUBZ" || GSUBZ_POLL_TYPES.has(type);
+  return isGsubzTransaction(tx);
 }
 
 function resolveGsubzCategory(tx: Tx): string {
-  const metaCategory = String(tx.metadata?.category ?? tx.meta?.category ?? "").trim().toLowerCase();
-  if (metaCategory) return metaCategory;
+  const category = getGsubzCategory(tx);
+  if (category) return category;
   const type = String(tx.type ?? "").trim().toLowerCase();
   if (type === "game_topup") return "games";
   return type || "games";
@@ -296,6 +322,46 @@ function formatCodeEntry(entry: unknown): string {
   return "Available in receipt";
 }
 
+// Per-category hints shown in the list for completed GSUBZ transactions
+function getGsubzHint(category: string | null): string {
+  switch (category) {
+    case "education":
+      return "🔑 Tap receipt to view your PIN";
+    case "gift_cards":
+      return "🎟️ Tap receipt to view code(s)";
+    case "esim":
+      return "📶 Tap receipt to view activation details";
+    case "premium":
+      return "✨ Tap receipt to view activation";
+    case "games":
+      return "🎮 Tap receipt for delivery details";
+    default:
+      return "🧾 Tap receipt for details";
+  }
+}
+
+// ---------------------------------------------------------------------
+// Fulfilment types from gsubz-get-fulfilment
+// ---------------------------------------------------------------------
+type FulfilmentType = "codes" | "pins" | "pin" | "esim" | "token" | "message" | "none";
+
+interface FulfilmentResponse {
+  ok: true;
+  reference: string;
+  order_id: string;
+  category: string;
+  status: string;
+  amount_charged_ngn: number;
+  amount_refunded_ngn: number | null;
+  product_name: string | null;
+  denomination_label: string | null;
+  customer_input: Record<string, unknown> | null;
+  fulfilment_type: FulfilmentType;
+  fulfilment: Record<string, any> | null;
+  message: string | null;
+  revealed_at: string;
+}
+
 function TransactionsPage() {
   const { user } = useAuth();
   const queryClient = useQueryClient();
@@ -306,7 +372,7 @@ function TransactionsPage() {
   const [dateFilter, setDateFilter] = useState<DateFilter>("all");
   const [showFilters, setShowFilters] = useState(false);
   const [pollingTxIds, setPollingTxIds] = useState<Record<string, boolean>>({});
-  const pollAttemptsRef = useRef>(new Map());
+  const pollAttemptsRef = useRef(new Map<string, number>());
   const pollInFlightRef = useRef<Set<string>>(new Set());
 
   const { data, isLoading, error, refetch } = useQuery({
@@ -333,6 +399,9 @@ function TransactionsPage() {
     [data],
   );
 
+  // Polling: only detects status transition. Fulfilment data is NOT
+  // fetched here — that happens on-demand in the receipt modal via
+  // gsubz-get-fulfilment (rate-limited at 20/min per user).
   const pollSingleOrder = useCallback(
     async (tx: Tx) => {
       if (!user?.id || pollInFlightRef.current.has(tx.id)) return;
@@ -374,17 +443,6 @@ function TransactionsPage() {
         const remoteStatus = extractRemoteStatus(resp as Record<string, any>);
         if (remoteStatus === "processing") return;
 
-        const codes = Array.isArray((resp as any).codes) ? (resp as any).codes : [];
-        const pins = Array.isArray((resp as any).pins) ? (resp as any).pins : [];
-        const esim =
-          (resp as any).iccid || (resp as any).activationCode || (resp as any).qrCodeUrl
-            ? {
-                iccid: (resp as any).iccid ?? null,
-                activationCode: (resp as any).activationCode ?? null,
-                qrCodeUrl: (resp as any).qrCodeUrl ?? null,
-              }
-            : null;
-
         const nextTxStatus =
           remoteStatus === "completed"
             ? "success"
@@ -392,19 +450,14 @@ function TransactionsPage() {
               ? "refunded"
               : "failed";
 
-        const nextMeta = {
-          ...(tx.metadata ?? {}),
-          provider: "GSUBZ",
-          ...(pins.length > 0 ? { pins } : {}),
-          ...(codes.length > 0 ? { codes } : {}),
-          ...(esim ? { esim } : {}),
-        };
-
         pollAttemptsRef.current.delete(tx.id);
 
+        // Update the open receipt's status ONLY — no metadata fields.
+        // If the receipt is open, ReceiptModal's useEffect watches
+        // tx.status and will re-fetch gsubz-get-fulfilment on completion.
         setReceipt((current) =>
           current?.id === tx.id
-            ? { ...current, status: nextTxStatus, metadata: nextMeta }
+            ? { ...current, status: nextTxStatus }
             : current,
         );
 
@@ -696,7 +749,7 @@ function TransactionsPage() {
             <label className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground mb-1.5 block">Date Range</label>
             <div className="flex flex-wrap gap-1.5">
               {DATE_FILTERS.map((f) => (
-                <button key={f} type="button" onClick={() => setDateFilter(f.value)}
+                <button key={f.value} type="button" onClick={() => setDateFilter(f.value)}
                   className={`chip transition ${dateFilter === f.value ? "bg-primary text-primary-foreground" : "bg-secondary/50 text-muted-foreground hover:text-foreground"}`}>
                   {f.label}
                 </button>
@@ -765,12 +818,19 @@ function TransactionsPage() {
                           qty > 0 ? ` (${qty} ${qty === 1 ? "ticket" : "tickets"})` : ""
                         }`
                       : tx.plan_name || providerName;
-                  const pinsList = tx.metadata?.pins || tx.meta?.pins || [];
-                  const codesList = tx.metadata?.codes || tx.meta?.codes || [];
                   const isCompleted = status === "success" || status === "completed";
-                  const hasPins = isCompleted && Array.isArray(pinsList) && pinsList.length > 0;
-                  const hasCodes = isCompleted && Array.isArray(codesList) && codesList.length > 0;
-                  const hasEsim = isCompleted && Boolean(tx.metadata?.esim || tx.meta?.esim);
+                  const isGsubz = isGsubzTransaction(tx);
+                  const gsubzCategory = getGsubzCategory(tx);
+
+                  // Non-GSUBZ: read from metadata (existing behaviour)
+                  // GSUBZ: never read from metadata — codes live server-side;
+                  //       show a hint that user should open the receipt to view
+                  const pinsList = !isGsubz ? (tx.metadata?.pins || tx.meta?.pins || []) : [];
+                  const codesList = !isGsubz ? (tx.metadata?.codes || tx.meta?.codes || []) : [];
+                  const hasPins = !isGsubz && isCompleted && Array.isArray(pinsList) && pinsList.length > 0;
+                  const hasCodes = !isGsubz && isCompleted && Array.isArray(codesList) && codesList.length > 0;
+                  const hasEsim = !isGsubz && isCompleted && Boolean(tx.metadata?.esim || tx.meta?.esim);
+
                   const cashbackUsed = Number(tx.metadata?.cashback_used || tx.meta?.cashback_used || 0);
                   const postBalance = !status.includes("fail") ? getBalanceAfter(tx) : null;
 
@@ -794,6 +854,13 @@ function TransactionsPage() {
                               Bal: ₦{postBalance.toLocaleString("en-NG", { minimumFractionDigits: 2 })}
                             </p>
                           )}
+                          {/* GSUBZ completed → show generic "tap receipt" hint */}
+                          {isGsubz && isCompleted && (
+                            <p className="mt-0.5 text-xs font-mono text-primary">
+                              {getGsubzHint(gsubzCategory)}
+                            </p>
+                          )}
+                          {/* Non-GSUBZ → existing count-based hints */}
                           {hasPins && (
                             <p className="mt-0.5 text-xs font-mono text-primary">
                               🔑 {pinsList.length} pin{pinsList.length > 1 ? "s" : ""} available in receipt
@@ -869,6 +936,111 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
   const numericAmount = Number(tx.amount || 0);
   const isIncoming = isIncomingTx(tx);
   const status = (tx.status ?? "success").toLowerCase();
+  const isGsubz = isGsubzTransaction(tx);
+  const isCompleted = status === "success" || status === "completed";
+
+  // -----------------------------------------------------------------
+  // GSUBZ fulfilment fetch — runs once when the receipt is opened for
+  // a completed GSUBZ order. Non-GSUBZ orders keep reading metadata.
+  // -----------------------------------------------------------------
+  const [fulfilment, setFulfilment] = useState<{
+    loading: boolean;
+    data: FulfilmentResponse | null;
+    error: string | null;
+    loaded: boolean;
+  }>({ loading: false, data: null, error: null, loaded: false });
+
+  const fetchFulfilment = useCallback(async () => {
+    if (!tx.reference) return;
+    setFulfilment({ loading: true, data: null, error: null, loaded: false });
+    try {
+      const { data, error: fnErr } = await supabase.functions.invoke(
+        "gsubz-get-fulfilment",
+        { body: { reference: tx.reference } },
+      );
+      if (fnErr || !data?.ok) {
+        // Read real error body if possible (invoke swallows it on non-2xx)
+        let realMessage = data?.message || fnErr?.message || "Failed to load fulfilment";
+        try {
+          const text = await (fnErr as any)?.context?.clone?.().text?.();
+          if (text) {
+            try {
+              const body = JSON.parse(text);
+              realMessage = body?.message || body?.error || realMessage;
+            } catch {
+              realMessage = text || realMessage;
+            }
+          }
+        } catch { /* ignore */ }
+        setFulfilment({ loading: false, data: null, error: realMessage, loaded: true });
+        return;
+      }
+      setFulfilment({
+        loading: false,
+        data: data as FulfilmentResponse,
+        error: null,
+        loaded: true,
+      });
+    } catch (e: any) {
+      setFulfilment({
+        loading: false,
+        data: null,
+        error: e?.message || "Failed to load fulfilment",
+        loaded: true,
+      });
+    }
+  }, [tx.reference]);
+
+  useEffect(() => {
+    if (!isGsubz || !isCompleted || !tx.reference) return;
+    if (fulfilment.loaded || fulfilment.loading) return;
+    void fetchFulfilment();
+  }, [isGsubz, isCompleted, tx.reference, fulfilment.loaded, fulfilment.loading, fetchFulfilment]);
+
+  // Reset fulfilment state when the receipt changes (different tx)
+  useEffect(() => {
+    setFulfilment({ loading: false, data: null, error: null, loaded: false });
+  }, [tx.id]);
+
+  // -----------------------------------------------------------------
+  // Extract pins / codes / esim / token / message
+  // -----------------------------------------------------------------
+  let pins: any[] = [];
+  let codes: any[] = [];
+  let esim: any = null;
+  let singlePin: any = null;
+  let token: string | null = null;
+  let gsubzMessage: string | null = null;
+  let fulfilmentType: FulfilmentType = "none";
+
+  if (isGsubz && isCompleted && fulfilment.data?.ok) {
+    fulfilmentType = fulfilment.data.fulfilment_type;
+    const f = fulfilment.data.fulfilment;
+    if (fulfilmentType === "pins" && Array.isArray(f?.pins)) {
+      pins = f.pins;
+    } else if (fulfilmentType === "pin" && f?.pin) {
+      singlePin = f.pin;
+    } else if (fulfilmentType === "codes" && Array.isArray(f?.codes)) {
+      codes = f.codes;
+    } else if (fulfilmentType === "esim" && f?.esim) {
+      esim = f.esim;
+    } else if (fulfilmentType === "token" && f?.token) {
+      token = String(f.token);
+    } else if (fulfilmentType === "message" && f?.message) {
+      gsubzMessage = String(f.message);
+    }
+  } else if (!isGsubz && isCompleted) {
+    // Non-GSUBZ: existing metadata path
+    pins = tx.metadata?.pins || tx.meta?.pins || [];
+    codes = tx.metadata?.codes || tx.meta?.codes || [];
+    esim = tx.metadata?.esim || tx.meta?.esim || null;
+    if (Array.isArray(pins) && pins.length > 0) fulfilmentType = "pins";
+    else if (Array.isArray(codes) && codes.length > 0) fulfilmentType = "codes";
+    else if (esim) fulfilmentType = "esim";
+  }
+
+  const hasSensitiveData =
+    pins.length > 0 || codes.length > 0 || Boolean(esim) || Boolean(singlePin) || Boolean(token);
 
   const statusConfig = {
     success: {
@@ -954,11 +1126,6 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
   const totalBillAmount = Math.abs(numericAmount) + cashbackUsed;
   const cashbackPercentage = totalBillAmount > 0 ? Math.round((cashbackUsed / totalBillAmount) * 100) : 0;
 
-  const isFinalCompleted = status === "success" || status === "completed";
-  const pins = isFinalCompleted ? (tx.metadata?.pins || tx.meta?.pins || []) : [];
-  const codes = isFinalCompleted ? (tx.metadata?.codes || tx.meta?.codes || []) : [];
-  const esim = isFinalCompleted ? (tx.metadata?.esim || tx.meta?.esim || null) : null;
-
   useEffect(() => {
     const handleEscape = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -971,8 +1138,24 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
     year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit",
   });
 
+  const copyToClipboard = async (text: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.success(`${label} copied`);
+    } catch {
+      toast.error("Could not copy");
+    }
+  };
+
   const handleDownloadImage = async () => {
     if (!receiptRef.current) return;
+
+    if (hasSensitiveData) {
+      const ok = window.confirm(
+        "This receipt contains sensitive codes (gift card codes, PINs or activation details). Do not share it publicly. Download anyway?",
+      );
+      if (!ok) return;
+    }
 
     const logoEl = logoRef.current;
     if (!logoReady || !logoEl || !logoEl.complete || logoEl.naturalWidth === 0) {
@@ -1169,33 +1352,294 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
             </div>
           </div>
 
-          {Array.isArray(pins) && pins.length > 0 && (
+          {/* ------------------------------------------------------------------ */}
+          {/* GSUBZ fulfilment section — fetched via gsubz-get-fulfilment       */}
+          {/* ------------------------------------------------------------------ */}
+          {isGsubz && isCompleted && (
+            <>
+              {fulfilment.loading && (
+                <div className="flex items-center justify-center gap-2 rounded-2xl border border-slate-800 bg-slate-900/90 p-4 text-xs text-slate-400">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  Loading your codes securely…
+                </div>
+              )}
+
+              {fulfilment.error && (
+                <div className="space-y-2 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs text-rose-300">
+                  <p className="font-semibold">Could not load fulfilment details</p>
+                  <p className="text-rose-400/80">{fulfilment.error}</p>
+                  <button
+                    type="button"
+                    onClick={() => void fetchFulfilment()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-rose-500/20 px-3 py-1.5 text-xs font-semibold text-rose-200 hover:bg-rose-500/30 transition"
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Retry
+                  </button>
+                </div>
+              )}
+
+              {!fulfilment.loading && !fulfilment.error && fulfilment.data?.ok && (
+                <>
+                  {/* Multiple PINs (recharge pins, etc.) */}
+                  {fulfilmentType === "pins" && pins.length > 0 && (
+                    <div className="space-y-2 rounded-2xl border border-teal-500/30 bg-teal-500/10 p-4">
+                      <div className="flex items-center justify-between">
+                        <p className="text-xs font-bold uppercase tracking-wider text-teal-300">
+                          PINs Generated ({pins.length})
+                        </p>
+                        <KeyRound className="h-3.5 w-3.5 text-teal-300" />
+                      </div>
+                      <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                        {pins.map((p: any, idx: number) => {
+                          const formatted = formatCodeEntry(p);
+                          return (
+                            <div key={idx} className="flex items-center justify-between gap-2 bg-slate-900 p-2 rounded-xl border border-slate-800 text-xs font-mono text-slate-100">
+                              <span className="truncate">Pin: <strong>{formatted}</strong></span>
+                              <button
+                                type="button"
+                                onClick={() => void copyToClipboard(formatted, "PIN")}
+                                className="shrink-0 rounded p-1 hover:bg-slate-800"
+                                aria-label="Copy PIN"
+                              >
+                                <Copy className="h-3.5 w-3.5 text-slate-400" />
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Single PIN (education — WAEC, NECO, NABTEB) */}
+                  {fulfilmentType === "pin" && singlePin && (
+                    <div className="space-y-2 rounded-2xl border border-teal-500/30 bg-teal-500/10 p-4">
+                      <div className="flex items-center justify-between">
+                        <p className="text-xs font-bold uppercase tracking-wider text-teal-300">
+                          Your PIN
+                        </p>
+                        <KeyRound className="h-3.5 w-3.5 text-teal-300" />
+                      </div>
+                      <div className="bg-slate-900 p-3 rounded-xl border border-slate-800 space-y-2">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-mono text-slate-100">
+                            PIN: <strong>{String(singlePin.pin || "")}</strong>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void copyToClipboard(String(singlePin.pin || ""), "PIN")}
+                            className="shrink-0 rounded p-1 hover:bg-slate-800"
+                            aria-label="Copy PIN"
+                          >
+                            <Copy className="h-3.5 w-3.5 text-slate-400" />
+                          </button>
+                        </div>
+                        {singlePin.serial && (
+                          <div className="flex items-center justify-between gap-2 border-t border-slate-800 pt-2">
+                            <span className="text-[11px] font-mono text-slate-400">
+                              Serial: <strong className="text-slate-200">{String(singlePin.serial)}</strong>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => void copyToClipboard(String(singlePin.serial || ""), "Serial")}
+                              className="shrink-0 rounded p-1 hover:bg-slate-800"
+                              aria-label="Copy serial"
+                            >
+                              <Copy className="h-3.5 w-3.5 text-slate-400" />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-slate-500 mt-1">
+                        Keep this PIN private. Do not share it — treat it like cash.
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Gift card codes (multi) */}
+                  {fulfilmentType === "codes" && codes.length > 0 && (
+                    <div className="space-y-2 rounded-2xl border border-teal-500/30 bg-teal-500/10 p-4">
+                      <div className="flex items-center justify-between">
+                        <p className="text-xs font-bold uppercase tracking-wider text-teal-300">
+                          Redemption Codes ({codes.length})
+                        </p>
+                        <Gift className="h-3.5 w-3.5 text-teal-300" />
+                      </div>
+                      <div className="space-y-1.5 max-h-40 overflow-y-auto">
+                        {codes.map((c: any, idx: number) => {
+                          const formatted = formatCodeEntry(c);
+                          return (
+                            <div key={idx} className="bg-slate-900 p-2 rounded-xl border border-slate-800 text-xs font-mono text-slate-100 space-y-1">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="truncate">Code: <strong>{formatted}</strong></span>
+                                <button
+                                  type="button"
+                                  onClick={() => void copyToClipboard(formatted, "Code")}
+                                  className="shrink-0 rounded p-1 hover:bg-slate-800"
+                                  aria-label="Copy code"
+                                >
+                                  <Copy className="h-3.5 w-3.5 text-slate-400" />
+                                </button>
+                              </div>
+                              {c?.expiry && (
+                                <p className="text-[10px] text-slate-500">
+                                  Expires: {String(c.expiry)}
+                                </p>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <p className="text-[10px] text-slate-500 mt-1">
+                        Keep these codes private. They are like cash — anyone with a code can redeem it.
+                      </p>
+                    </div>
+                  )}
+
+                  {/* eSIM activation details */}
+                  {fulfilmentType === "esim" && esim && (
+                    <div className="space-y-2 rounded-2xl border border-teal-500/30 bg-teal-500/10 p-4 text-xs font-mono text-slate-100">
+                      <p className="font-sans text-xs font-bold uppercase tracking-wider text-teal-300">
+                        eSIM Activation Details
+                      </p>
+                      {esim.iccid && (
+                        <div className="flex items-center justify-between gap-2 bg-slate-900 p-2 rounded-xl border border-slate-800">
+                          <span className="truncate">ICCID: <strong>{esim.iccid}</strong></span>
+                          <button
+                            type="button"
+                            onClick={() => void copyToClipboard(esim.iccid, "ICCID")}
+                            className="shrink-0 rounded p-1 hover:bg-slate-800"
+                            aria-label="Copy ICCID"
+                          >
+                            <Copy className="h-3.5 w-3.5 text-slate-400" />
+                          </button>
+                        </div>
+                      )}
+                      {esim.activationCode && (
+                        <div className="bg-slate-900 p-2 rounded-xl border border-slate-800">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="break-all text-[11px]">Activation: <strong>{esim.activationCode}</strong></span>
+                            <button
+                              type="button"
+                              onClick={() => void copyToClipboard(esim.activationCode, "Activation code")}
+                              className="shrink-0 rounded p-1 hover:bg-slate-800"
+                              aria-label="Copy activation code"
+                            >
+                              <Copy className="h-3.5 w-3.5 text-slate-400" />
+                            </button>
+                          </div>
+                        </div>
+                      )}
+                      {esim.qrCodeUrl && (
+                        <div className="space-y-2 bg-slate-900 p-2 rounded-xl border border-slate-800">
+                          <p className="break-all text-[11px]">QR URL: <strong>{esim.qrCodeUrl}</strong></p>
+                          <div className="flex gap-2">
+                            <button
+                              type="button"
+                              onClick={() => void copyToClipboard(esim.qrCodeUrl, "QR URL")}
+                              className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-800 px-2 py-1.5 text-[10px] font-semibold text-slate-200 hover:bg-slate-700"
+                            >
+                              <Copy className="h-3 w-3" /> Copy URL
+                            </button>
+                            <a
+                              href={esim.qrCodeUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-teal-500/20 px-2 py-1.5 text-[10px] font-semibold text-teal-200 hover:bg-teal-500/30"
+                            >
+                              Open QR
+                            </a>
+                          </div>
+                        </div>
+                      )}
+                      <p className="text-[10px] text-slate-500 mt-1 font-sans">
+                        Scan the QR code or enter the activation code in your device's eSIM settings. Keep these details private.
+                      </p>
+                    </div>
+                  )}
+
+                  {/* Token (rare, but supported) */}
+                  {fulfilmentType === "token" && token && (
+                    <div className="space-y-2 rounded-2xl border border-teal-500/30 bg-teal-500/10 p-4">
+                      <p className="text-xs font-bold uppercase tracking-wider text-teal-300">Your Token</p>
+                      <div className="flex items-center justify-between gap-2 bg-slate-900 p-2 rounded-xl border border-slate-800 text-xs font-mono text-slate-100">
+                        <span className="break-all"><strong>{token}</strong></span>
+                        <button
+                          type="button"
+                          onClick={() => void copyToClipboard(token, "Token")}
+                          className="shrink-0 rounded p-1 hover:bg-slate-800"
+                          aria-label="Copy token"
+                        >
+                          <Copy className="h-3.5 w-3.5 text-slate-400" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Message-only (games, some premium) — informational */}
+                  {gsubzMessage && (
+                    <div className="space-y-1 rounded-2xl border border-slate-800 bg-slate-900/90 p-4 text-xs text-slate-300">
+                      <p className="font-semibold text-slate-200">Delivery details</p>
+                      <p className="leading-relaxed">{gsubzMessage}</p>
+                    </div>
+                  )}
+                </>
+              )}
+            </>
+          )}
+
+          {/* ------------------------------------------------------------------ */}
+          {/* Non-GSUBZ path — existing metadata-driven rendering               */}
+          {/* ------------------------------------------------------------------ */}
+          {!isGsubz && Array.isArray(pins) && pins.length > 0 && (
             <div className="space-y-2 rounded-2xl border border-teal-500/30 bg-teal-500/10 p-4">
               <p className="text-xs font-bold uppercase tracking-wider text-teal-300">PINs Generated ({pins.length})</p>
               <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                {pins.map((p: any, idx: number) => (
-                  <div key={idx} className="flex items-center justify-between bg-slate-900 p-2 rounded-xl border border-slate-800 text-xs font-mono text-slate-100">
-                    <span>Pin: <strong>{formatCodeEntry(p)}</strong></span>
-                  </div>
-                ))}
+                {pins.map((p: any, idx: number) => {
+                  const formatted = formatCodeEntry(p);
+                  return (
+                    <div key={idx} className="flex items-center justify-between gap-2 bg-slate-900 p-2 rounded-xl border border-slate-800 text-xs font-mono text-slate-100">
+                      <span className="truncate">Pin: <strong>{formatted}</strong></span>
+                      <button
+                        type="button"
+                        onClick={() => void copyToClipboard(formatted, "PIN")}
+                        className="shrink-0 rounded p-1 hover:bg-slate-800"
+                        aria-label="Copy PIN"
+                      >
+                        <Copy className="h-3.5 w-3.5 text-slate-400" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
 
-          {Array.isArray(codes) && codes.length > 0 && (
+          {!isGsubz && Array.isArray(codes) && codes.length > 0 && (
             <div className="space-y-2 rounded-2xl border border-teal-500/30 bg-teal-500/10 p-4">
               <p className="text-xs font-bold uppercase tracking-wider text-teal-300">Redemption Codes ({codes.length})</p>
               <div className="space-y-1.5 max-h-40 overflow-y-auto">
-                {codes.map((c: any, idx: number) => (
-                  <div key={idx} className="flex items-center justify-between bg-slate-900 p-2 rounded-xl border border-slate-800 text-xs font-mono text-slate-100">
-                    <span>Code: <strong>{formatCodeEntry(c)}</strong></span>
-                  </div>
-                ))}
+                {codes.map((c: any, idx: number) => {
+                  const formatted = formatCodeEntry(c);
+                  return (
+                    <div key={idx} className="flex items-center justify-between gap-2 bg-slate-900 p-2 rounded-xl border border-slate-800 text-xs font-mono text-slate-100">
+                      <span className="truncate">Code: <strong>{formatted}</strong></span>
+                      <button
+                        type="button"
+                        onClick={() => void copyToClipboard(formatted, "Code")}
+                        className="shrink-0 rounded p-1 hover:bg-slate-800"
+                        aria-label="Copy code"
+                      >
+                        <Copy className="h-3.5 w-3.5 text-slate-400" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
 
-          {esim && (
+          {!isGsubz && esim && (
             <div className="space-y-1.5 rounded-2xl border border-teal-500/30 bg-teal-500/10 p-4 text-xs font-mono text-slate-100">
               <p className="font-sans text-xs font-bold uppercase tracking-wider text-teal-300">eSIM Activation</p>
               {esim.iccid && <p>ICCID: <strong>{esim.iccid}</strong></p>}
