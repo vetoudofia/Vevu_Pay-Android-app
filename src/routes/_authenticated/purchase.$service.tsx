@@ -18,6 +18,7 @@ import {
   ShieldCheck,
   KeyRound,
   History,
+  Fingerprint,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { callEdgeFunction, supabase } from "@/lib/supabase";
@@ -36,7 +37,15 @@ type CouponInfo = {
   service_target?: string | null;
 };
 
-type ServiceKey = "airtime" | "data" | "tv" | "electricity" | "bet" | "education";
+type ServiceKey = "airtime" | "data" | "tv" | "electricity" | "bet";
+
+type BiometricResult = {
+  device_id: string;
+  challenge_id: string;
+  nonce: string;
+  signature: string;
+  transaction_payload_hash: string;
+};
 
 const MAX_AMOUNTS: Record<ServiceKey, number> = {
   airtime: 50000,
@@ -44,7 +53,6 @@ const MAX_AMOUNTS: Record<ServiceKey, number> = {
   tv: 0,
   electricity: 500000,
   bet: 100000,
-  education: 10,
 };
 
 const AIRTIME_QUICK_AMOUNTS = [100, 200, 300, 400, 500, 1000];
@@ -117,17 +125,6 @@ const config: Record<
     requiresVerification: true,
     verifyEndpoint: "/bet/verify",
   },
-  education: {
-    label: "Exam pins",
-    recipientLabel: "",
-    showAmount: true,
-    showPlans: false,
-    minAmount: 1,
-    blurb: "WAEC, NECO, NABTEB pins on demand.",
-    pairgateType: "education",
-    requiresVerification: false,
-    verifyEndpoint: "",
-  },
 };
 
 interface Provider {
@@ -183,9 +180,6 @@ const PROVIDER_SLUG_MAP: Record<string, string> = {
   "Betway": "betway",
   "Sportybet": "sportybet",
   "Nairabet": "nairabet",
-  "WAEC": "waec",
-  "NECO": "neco",
-  "NABTEB": "nabt",
 };
 
 const getCleanErrorMessage = (err: any): string => {
@@ -234,6 +228,172 @@ const createAttemptReference = (serviceKey: string) => {
   return `${serviceKey}_${randomSuffix}`;
 };
 
+// ---------------------------------------------------------------------
+// Biometric helpers — Android bridge
+// ---------------------------------------------------------------------
+function getBiometricBridge(): any {
+  const w = window as any;
+  return w.VevuPayAndroid || w.AndroidBiometric || w.Android || null;
+}
+
+function isBiometricBridgeAvailable(): boolean {
+  const bridge = getBiometricBridge();
+  if (!bridge) return false;
+  return Boolean(
+    bridge.signPurchase ||
+    bridge.requestSignature ||
+    bridge.requestBiometricSignature ||
+    bridge.signBiometric ||
+    bridge.signWithBiometric
+  );
+}
+
+async function requestBiometricSignature(params: {
+  payloadHash: string;
+  reference: string;
+  service: string;
+  amount: number;
+  userId: string;
+  details: Record<string, unknown>;
+}): Promise<BiometricResult | null> {
+  const bridge = getBiometricBridge();
+  if (!bridge) return null;
+
+  const fn =
+    bridge.signPurchase ||
+    bridge.requestSignature ||
+    bridge.requestBiometricSignature ||
+    bridge.signBiometric ||
+    bridge.signWithBiometric;
+  if (typeof fn !== "function") return null;
+
+  try {
+    const raw = await Promise.resolve(
+      fn.call(
+        bridge,
+        JSON.stringify({
+          payloadHash: params.payloadHash,
+          reference: params.reference,
+          service: params.service,
+          amount: params.amount,
+          userId: params.userId,
+          details: params.details,
+        }),
+      ),
+    );
+
+    const result = typeof raw === "string" ? JSON.parse(raw) : raw;
+
+    if (
+      !result ||
+      !result.signature ||
+      !result.device_id ||
+      !result.challenge_id ||
+      !result.nonce
+    ) {
+      return null;
+    }
+
+    return {
+      device_id: result.device_id,
+      challenge_id: result.challenge_id,
+      nonce: result.nonce,
+      signature: result.signature,
+      transaction_payload_hash: params.payloadHash,
+    };
+  } catch (e) {
+    console.warn("[Biometric] request failed:", e);
+    return null;
+  }
+}
+
+// Reconstructs the same `details` object the edge function builds inside
+// authorizePurchase — must match key order exactly for hash to compute the same.
+function buildAuthDetails(
+  service: ServiceKey,
+  providerSlug: string,
+  context: {
+    recipient: string;
+    planId: string;
+    planType: string;
+    meterType: "prepaid" | "postpaid";
+    amount: string;
+  },
+): Record<string, unknown> {
+  const network = providerSlug.toLowerCase();
+
+  if (service === "airtime" || service === "data") {
+    const digits = context.recipient.replace(/\D/g, "");
+    let phone = digits;
+    if (digits.startsWith("234") && digits.length === 13) {
+      phone = "0" + digits.slice(3);
+    } else if (digits.length === 10) {
+      phone = "0" + digits;
+    }
+
+    if (service === "airtime") {
+      return { recipient: phone, provider_id: network };
+    }
+    return {
+      recipient: phone,
+      provider_id: network,
+      plan_id: String(context.planId),
+      plan_type: context.planType || "SME",
+    };
+  }
+
+  if (service === "tv") {
+    return {
+      provider_id: network,
+      plan_id: String(context.planId),
+      smartcard: context.recipient.replace(/\D/g, ""),
+    };
+  }
+
+  if (service === "electricity") {
+    return {
+      provider_id: network,
+      amount: Math.floor(Number(context.amount)),
+      meter_number: context.recipient.replace(/\D/g, ""),
+      meter_type: context.meterType === "prepaid" ? 1 : 2,
+    };
+  }
+
+  if (service === "bet") {
+    return {
+      provider_id: network,
+      amount: Math.floor(Number(context.amount)),
+      customer_id: context.recipient.trim(),
+    };
+  }
+
+  return {};
+}
+
+async function computePayloadHash(params: {
+  userId: string;
+  service: string;
+  reference: string;
+  grossAmount: number;
+  details: Record<string, unknown>;
+}): Promise<string> {
+  const canonical = JSON.stringify([
+    "VEVUPAY-PURCHASE-AUTH-V1",
+    params.userId,
+    params.service,
+    params.reference,
+    Math.round(params.grossAmount * 100),
+    params.details,
+  ]);
+  const buf = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(canonical),
+  );
+  return Array.from(new Uint8Array(buf))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
 export const Route = createFileRoute("/_authenticated/purchase/$service")({
   head: ({ params }) => ({ meta: [{ title: `Buy ${params.service} — VevuPay` }] }),
   component: PurchasePage,
@@ -264,11 +424,7 @@ function PurchasePage() {
   const [verifying, setVerifying] = useState(false);
   const [verificationResult, setVerificationResult] = useState<VerificationResult | null>(null);
   const [isVerified, setIsVerified] = useState(false);
-  const [educationPrice, setEducationPrice] = useState<{ unit_price: number; total_amount: number } | null>(null);
-  const [loadingPrice, setLoadingPrice] = useState(false);
-  const [priceError, setPriceError] = useState<string | null>(null);
 
-  const priceRequestId = useRef(0);
   const verifyRequestId = useRef(0);
   const planRequestId = useRef(0);
 
@@ -284,7 +440,6 @@ function PurchasePage() {
   useEffect(() => {
     planRequestId.current += 1;
     verifyRequestId.current += 1;
-    priceRequestId.current += 1;
     setProviderUuid("");
     setProviderSlug("");
     setPlanId("");
@@ -295,8 +450,6 @@ function PurchasePage() {
     setRecipient("");
     setMeterType("prepaid");
     setErrorMessage(null);
-    setPriceError(null);
-    setEducationPrice(null);
     setVerificationResult(null);
     setIsVerified(false);
     setSelectedCoupon("");
@@ -316,6 +469,11 @@ function PurchasePage() {
   const [pinError, setPinError] = useState<string | null>(null);
   const pinInputRef = useRef<HTMLInputElement>(null);
 
+  // Biometric states
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
+  const [biometricInProgress, setBiometricInProgress] = useState(false);
+  const [biometricError, setBiometricError] = useState<string | null>(null);
+
   const [selectedCoupon, setSelectedCoupon] = useState<string>("");
   const [couponCode, setCouponCode] = useState<string>("");
   const [customCouponInput, setCustomCouponInput] = useState<string>("");
@@ -331,7 +489,17 @@ function PurchasePage() {
     setPinModalOpen(false);
     setTransactionPin("");
     setPinError(null);
+    setBiometricError(null);
+    setBiometricInProgress(false);
   };
+
+  useEffect(() => {
+    if (pinModalOpen) {
+      setBiometricAvailable(isBiometricBridgeAvailable());
+      setBiometricError(null);
+      setBiometricInProgress(false);
+    }
+  }, [pinModalOpen]);
 
   const { data: wallet } = useQuery({
     queryKey: ["wallet", user?.id],
@@ -387,7 +555,7 @@ function PurchasePage() {
 
   const { data: recentRecipients = [] } = useQuery<RecentRecipient[]>({
     queryKey: ["recent-purchase-recipients", user?.id, key],
-    enabled: !!user && key !== "education",
+    enabled: !!user,
     staleTime: 15_000,
     queryFn: async () => {
       const { data, error } = await supabase
@@ -671,34 +839,6 @@ function PurchasePage() {
     }
   };
 
-  const fetchEducationPrice = async (slug: string, qty: number) => {
-    if (!slug) return;
-    const requestId = ++priceRequestId.current;
-    setLoadingPrice(true);
-    setPriceError(null);
-    setEducationPrice(null);
-    try {
-      const res = await callEdgeFunction<any>("purchase", {
-        action: "get_education_price",
-        provider_id: slug,
-        quantity: Math.floor(qty),
-      });
-      if (priceRequestId.current !== requestId) return;
-      if (res && res.success && res.unit_price) {
-        setEducationPrice({
-          unit_price: Math.floor(res.unit_price),
-          total_amount: Math.floor(res.total_amount),
-        });
-      } else {
-        setPriceError(res?.error || "Failed to fetch price");
-      }
-    } catch (err: any) {
-      if (priceRequestId.current === requestId) setPriceError(getCleanErrorMessage(err));
-    } finally {
-      if (priceRequestId.current === requestId) setLoadingPrice(false);
-    }
-  };
-
   const onProviderChange = async (val: string) => {
     verifyRequestId.current += 1;
     setProviderUuid(val);
@@ -707,8 +847,6 @@ function PurchasePage() {
     setSelectedCategory("");
     setPlanCategories([]);
     setErrorMessage(null);
-    setPriceError(null);
-    setEducationPrice(null);
     setVerificationResult(null);
     setIsVerified(false);
     setStep(1);
@@ -719,9 +857,7 @@ function PurchasePage() {
     }
     const slug = selectedProvider.slug || getSlugFromName(selectedProvider.name);
     setProviderSlug(slug);
-    if (key === "education") {
-      await fetchEducationPrice(slug, Number(amount) || 1);
-    } else if (key === "data") {
+    if (key === "data") {
       try {
         const res = await callEdgeFunction<any>("purchase", { action: "get_categories" });
         if (res?.data) {
@@ -795,13 +931,6 @@ function PurchasePage() {
   };
 
   useEffect(() => {
-    if (key === "education" && providerSlug && amount) {
-      const qty = Number(amount) || 1;
-      if (qty >= 1 && qty <= 10) fetchEducationPrice(providerSlug, Math.floor(qty));
-    }
-  }, [amount]);
-
-  useEffect(() => {
     if (cfg?.requiresVerification && recipient) {
       verifyRequestId.current += 1;
       setVerificationResult(null);
@@ -839,7 +968,7 @@ function PurchasePage() {
     if (cfg.showAmount && (!amount || Number(amount) < (cfg.minAmount ?? 1))) {
       return `Enter at least ₦${cfg.minAmount ?? 1}`;
     }
-    if (key !== "education" && !recipient) return `${cfg.recipientLabel} is required`;
+    if (!recipient) return `${cfg.recipientLabel} is required`;
     if ((key === "airtime" || key === "data") && recipient) {
       const result = validatePhoneNumber(recipient);
       if (!result.valid) return result.error;
@@ -848,9 +977,8 @@ function PurchasePage() {
     const maxAmount = MAX_AMOUNTS[key];
     const currentAmount = Number(amount) || 0;
     if (maxAmount > 0 && currentAmount > maxAmount) {
-      return `Maximum ${cfg.label} is ${key === "education" ? maxAmount + " pins" : "₦" + maxAmount.toLocaleString()}`;
+      return `Maximum ${cfg.label} is ₦${maxAmount.toLocaleString()}`;
     }
-    if (key === "education" && !educationPrice && !loadingPrice) return "Unable to fetch price.";
     return null;
   };
 
@@ -860,9 +988,8 @@ function PurchasePage() {
       const selected = plans.find((pl) => String(pl.plan_id) === planId);
       return Math.floor(Number(selected?.wholesale_price ?? selected?.price ?? 0));
     }
-    if (key === "education") return educationPrice?.total_amount || 0;
     return Math.floor(Number(amount || 0));
-  }, [cfg, plans, planId, amount, key, educationPrice]);
+  }, [cfg, plans, planId, amount]);
 
   const { data: priceData, isLoading: loadingPriceData } = useQuery({
     queryKey: [
@@ -958,10 +1085,6 @@ function PurchasePage() {
       toast.error("Please wait while we verify your coupon...");
       return;
     }
-    if (key === "education" && loadingPrice) {
-      toast.error("Please wait while we fetch the latest exam pin price...");
-      return;
-    }
     if (isNetworkMismatch) {
       setApiError(
         `This is not a valid ${selectedProviderName} network. Please enter a valid ${selectedProviderName} number.`
@@ -983,23 +1106,45 @@ function PurchasePage() {
     }
     setTransactionPin("");
     setPinError(null);
+    setBiometricError(null);
     setPinModalOpen(true);
   };
 
-  const executePurchase = async () => {
+  // Unified purchase handler — handles both PIN and biometric auth
+  const executePurchase = async (mode: "pin" | "biometric") => {
     if (submitInFlightRef.current) return;
+
+    if (isNetworkMismatch) {
+      closePinModal();
+      setApiError(
+        `This is not a valid ${selectedProviderName} network. Transaction aborted to prevent loss.`,
+      );
+      return;
+    }
+
+    if (mode === "pin" && transactionPin.length !== 6) {
+      setPinError("PIN must be exactly 6 digits");
+      return;
+    }
+
+    if (!user) return;
+
     submitInFlightRef.current = true;
+    if (mode === "pin") setLoading(true);
+    else setBiometricInProgress(true);
+    setPinError(null);
+    setBiometricError(null);
 
     try {
       if (!attemptReferenceRef.current) {
         attemptReferenceRef.current = createAttemptReference(key);
       }
+      const reference = attemptReferenceRef.current;
 
       const payload: Record<string, unknown> = {
         service: key,
         provider_id: providerSlug,
-        reference: attemptReferenceRef.current,
-        pin: transactionPin,
+        reference,
         use_cashback: useCashback && cashbackAvailable,
       };
       if (activeCouponCode) {
@@ -1015,8 +1160,7 @@ function PurchasePage() {
         payload.amount = Math.floor(Number(selected?.wholesale_price ?? selected?.price ?? 0));
       }
       if (cfg.showAmount && key !== "data") {
-        if (key === "education") payload.quantity = Math.floor(Number(amount));
-        else payload.amount = Math.floor(Number(amount));
+        payload.amount = Math.floor(Number(amount));
       }
       if (key === "airtime" || key === "data") {
         const phoneResult = validatePhoneNumber(recipient);
@@ -1036,6 +1180,47 @@ function PurchasePage() {
         payload.customer_id = recipient.trim();
       }
 
+      // ── Auth fields ────────────────────────────────────────────
+      if (mode === "pin") {
+        payload.pin = transactionPin;
+      } else {
+        const details = buildAuthDetails(key, providerSlug, {
+          recipient,
+          planId,
+          planType: selectedCategory,
+          meterType,
+          amount,
+        });
+
+        const payloadHash = await computePayloadHash({
+          userId: user.id,
+          service: key,
+          reference,
+          grossAmount: subtotal,
+          details,
+        });
+
+        const biometric = await requestBiometricSignature({
+          payloadHash,
+          reference,
+          service: key,
+          amount: subtotal,
+          userId: user.id,
+          details,
+        });
+
+        if (!biometric) {
+          setBiometricError("Biometric authentication failed or was cancelled.");
+          return;
+        }
+
+        payload.device_id = biometric.device_id;
+        payload.challenge_id = biometric.challenge_id;
+        payload.nonce = biometric.nonce;
+        payload.signature = biometric.signature;
+        payload.transaction_payload_hash = biometric.transaction_payload_hash;
+      }
+
       const resData = await callEdgeFunction<any>("purchase", payload);
 
       if (resData?.success) {
@@ -1046,7 +1231,7 @@ function PurchasePage() {
         closePinModal();
         const isProcessing = resData.status === "processing" || resData.status === "pending";
         if (isProcessing) {
-          toast.success("Order received. Your exam pins will appear in Transactions shortly.");
+          toast.success("Order received. It will be reflected in Transactions shortly.");
           queryClient.invalidateQueries({ queryKey: ["wallet", user?.id] });
           queryClient.invalidateQueries({ queryKey: ["transactions", user?.id] });
           queryClient.invalidateQueries({ queryKey: ["recent-purchase-recipients", user?.id, key] });
@@ -1073,47 +1258,37 @@ function PurchasePage() {
       } else {
         const rawBackendError = resData?.error || resData?.message || "Transaction failed";
         const cleanMsg = getCleanErrorMessage(rawBackendError);
-        if (cleanMsg.toLowerCase().includes("set up your pin") || cleanMsg.toLowerCase().includes("no pin")) {
+
+        if (
+          cleanMsg.toLowerCase().includes("set up your pin") ||
+          cleanMsg.toLowerCase().includes("no pin")
+        ) {
           closePinModal();
           setHasPin(false);
           setPinSetupPromptOpen(true);
           return;
         }
+
+        // Biometric-specific error — stay in modal
+        if (mode === "biometric" && cleanMsg.toLowerCase().includes("biometric")) {
+          setBiometricError(cleanMsg);
+          return;
+        }
+
+        // PIN-specific error — clear input, stay in modal
         if (cleanMsg.toLowerCase().includes("pin")) {
           setTransactionPin("");
           setPinError(cleanMsg);
           return;
         }
+
         closePinModal();
         setApiError(cleanMsg);
       }
-    } finally {
-      submitInFlightRef.current = false;
-    }
-  };
-
-  const confirmPurchase = async () => {
-    if (submitInFlightRef.current || loading) return;
-    if (isNetworkMismatch) {
-      closePinModal();
-      setApiError(`This is not a valid ${selectedProviderName} network. Transaction aborted to prevent loss.`);
-      return;
-    }
-    if (transactionPin.length !== 6) {
-      setPinError("PIN must be exactly 6 digits");
-      return;
-    }
-
-    setLoading(true);
-    setPinError(null);
-    try {
-      await executePurchase();
     } catch (err: any) {
       const cleanMsg = getCleanErrorMessage(err);
-      if (cleanMsg.toLowerCase().includes("set up your pin") || cleanMsg.toLowerCase().includes("no pin")) {
-        closePinModal();
-        setHasPin(false);
-        setPinSetupPromptOpen(true);
+      if (mode === "biometric") {
+        setBiometricError(cleanMsg);
       } else if (cleanMsg.toLowerCase().includes("pin")) {
         setTransactionPin("");
         setPinError(cleanMsg);
@@ -1122,12 +1297,17 @@ function PurchasePage() {
         setApiError(cleanMsg);
       }
     } finally {
+      submitInFlightRef.current = false;
       setLoading(false);
+      setBiometricInProgress(false);
     }
   };
 
+  const confirmPurchase = () => void executePurchase("pin");
+  const handleBiometricPurchase = () => void executePurchase("biometric");
+
   const renderRecentRecipientsBar = () => {
-    if (key === "education" || recentRecipients.length === 0) return null;
+    if (recentRecipients.length === 0) return null;
 
     return (
       <div className="mt-2.5 space-y-1.5">
@@ -1176,6 +1356,7 @@ function PurchasePage() {
   const maxAmount = MAX_AMOUNTS[key];
   const selectedPlan = plans.find((p) => String(p.plan_id) === planId);
   const isPlanBasedService = key === "data" || key === "tv";
+  const authBusy = loading || biometricInProgress;
 
   return (
     <div className="mx-auto max-w-2xl pb-24">
@@ -1649,14 +1830,12 @@ function PurchasePage() {
 
                   <div>
                     <label className="block text-sm font-medium text-muted-foreground mb-1.5">
-                      {key === "education" ? "Quantity" : key === "electricity" ? "Other amount" : "Amount (₦)"}
+                      {key === "electricity" ? "Other amount" : "Amount (₦)"}
                     </label>
                     <div className="relative">
-                      {key !== "education" && (
-                        <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-semibold text-muted-foreground">
-                          ₦
-                        </span>
-                      )}
+                      <span className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-sm font-semibold text-muted-foreground">
+                        ₦
+                      </span>
                       <input
                         required
                         type="number"
@@ -1665,52 +1844,42 @@ function PurchasePage() {
                         max={maxAmount > 0 ? maxAmount : undefined}
                         value={amount}
                         onChange={(e) => setAmount(e.target.value)}
-                        className={`w-full p-3 bg-secondary border border-border rounded-xl text-foreground ${
-                          key !== "education" ? "pl-8" : ""
-                        }`}
-                        placeholder={
-                          key === "education"
-                            ? "e.g. 2"
-                            : key === "bet"
-                            ? "100–100,000"
-                            : "e.g. 1000"
-                        }
+                        className="w-full p-3 pl-8 bg-secondary border border-border rounded-xl text-foreground"
+                        placeholder={key === "bet" ? "100–100,000" : "e.g. 1000"}
                       />
                     </div>
                   </div>
                 </div>
               )}
 
-              {key !== "education" && (
-                <div>
-                  <label className="block text-sm font-medium text-muted-foreground mb-1.5">
-                    {cfg.recipientLabel}
-                  </label>
-                  {key === "electricity" || key === "bet" ? (
-                    <input
-                      required
-                      type="text"
-                      inputMode="numeric"
-                      value={recipient}
-                      onChange={(e) => handleRecipientChange(e.target.value)}
-                      className="w-full p-3 bg-secondary border border-border rounded-xl text-foreground"
-                      placeholder={`Enter ${cfg.recipientLabel.toLowerCase()}`}
-                      aria-label={cfg.recipientLabel}
-                    />
-                  ) : (
-                    <input
-                      required
-                      type="text"
-                      value={recipient}
-                      onChange={(e) => handleRecipientChange(e.target.value)}
-                      className="w-full p-3 bg-secondary border border-border rounded-xl text-foreground"
-                      placeholder={`Enter ${cfg.recipientLabel.toLowerCase()}`}
-                      aria-label={cfg.recipientLabel}
-                    />
-                  )}
-                  {renderRecentRecipientsBar()}
-                </div>
-              )}
+              <div>
+                <label className="block text-sm font-medium text-muted-foreground mb-1.5">
+                  {cfg.recipientLabel}
+                </label>
+                {key === "electricity" || key === "bet" ? (
+                  <input
+                    required
+                    type="text"
+                    inputMode="numeric"
+                    value={recipient}
+                    onChange={(e) => handleRecipientChange(e.target.value)}
+                    className="w-full p-3 bg-secondary border border-border rounded-xl text-foreground"
+                    placeholder={`Enter ${cfg.recipientLabel.toLowerCase()}`}
+                    aria-label={cfg.recipientLabel}
+                  />
+                ) : (
+                  <input
+                    required
+                    type="text"
+                    value={recipient}
+                    onChange={(e) => handleRecipientChange(e.target.value)}
+                    className="w-full p-3 bg-secondary border border-border rounded-xl text-foreground"
+                    placeholder={`Enter ${cfg.recipientLabel.toLowerCase()}`}
+                    aria-label={cfg.recipientLabel}
+                  />
+                )}
+                {renderRecentRecipientsBar()}
+              </div>
 
               {cfg.requiresVerification && (
                 <div>
@@ -1922,16 +2091,14 @@ function PurchasePage() {
                 checkingPinStatus ||
                 loadingPriceData ||
                 (previewingCoupon && !!activeCouponCode) ||
-                isInsufficient ||
-                (key === "education" && loadingPrice)
+                isInsufficient
               }
               className="w-full bg-primary hover:bg-primary/90 text-primary-foreground p-3 rounded-xl font-semibold shadow-md disabled:opacity-50 flex items-center justify-center gap-2"
             >
               {loading ||
               checkingPinStatus ||
               loadingPriceData ||
-              (previewingCoupon && !!activeCouponCode) ||
-              (key === "education" && loadingPrice) ? (
+              (previewingCoupon && !!activeCouponCode) ? (
                 <>
                   <Loader2 className="h-5 w-5 animate-spin" /> Processing...
                 </>
@@ -1989,14 +2156,14 @@ function PurchasePage() {
         </div>
       )}
 
-      {/* --- TRANSACTION PIN MODAL --- */}
+      {/* --- TRANSACTION PIN + BIOMETRIC MODAL --- */}
       {pinModalOpen && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="Enter transaction PIN"
+          aria-label="Confirm payment"
           className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4 backdrop-blur-sm animate-in fade-in duration-200"
-          onClick={() => !loading && closePinModal()}
+          onClick={() => !authBusy && closePinModal()}
         >
           <div
             className="w-full max-w-sm bg-card rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col animate-in slide-in-from-bottom-8 duration-300"
@@ -2006,7 +2173,7 @@ function PurchasePage() {
               <div className="mx-auto w-12 h-12 bg-primary/10 rounded-full flex items-center justify-center mb-3">
                 <ShieldAlert className="h-6 w-6 text-primary" />
               </div>
-              <h3 className="text-xl font-bold text-foreground">Enter Transaction PIN</h3>
+              <h3 className="text-xl font-bold text-foreground">Confirm Payment</h3>
               <p className="text-sm text-muted-foreground mt-1">
                 Confirm payment of{" "}
                 <span className="font-bold text-foreground">₦{walletChargePreview.toLocaleString()}</span> for{" "}
@@ -2015,10 +2182,40 @@ function PurchasePage() {
             </div>
 
             <div className="p-6">
+              {/* Biometric option */}
+              {biometricAvailable && (
+                <>
+                  <button
+                    type="button"
+                    onClick={handleBiometricPurchase}
+                    disabled={authBusy}
+                    className="w-full flex items-center justify-center gap-2 py-3 rounded-xl bg-primary text-primary-foreground font-bold shadow-md disabled:opacity-50 hover:bg-primary/90 transition"
+                  >
+                    {biometricInProgress ? (
+                      <>
+                        <Loader2 className="h-5 w-5 animate-spin" />
+                        Authenticating…
+                      </>
+                    ) : (
+                      <>
+                        <Fingerprint className="h-5 w-5" />
+                        Use Fingerprint
+                      </>
+                    )}
+                  </button>
+
+                  <div className="flex items-center gap-3 my-4">
+                    <div className="h-px flex-1 bg-border" />
+                    <span className="text-xs text-muted-foreground">or enter PIN</span>
+                    <div className="h-px flex-1 bg-border" />
+                  </div>
+                </>
+              )}
+
               <div>
                 <div
                   className="relative flex justify-center gap-2 sm:gap-3 cursor-text"
-                  onClick={() => pinInputRef.current?.focus()}
+                  onClick={() => !authBusy && pinInputRef.current?.focus()}
                 >
                   <input
                     ref={pinInputRef}
@@ -2028,13 +2225,19 @@ function PurchasePage() {
                     value={transactionPin}
                     onChange={(e) => {
                       setPinError(null);
-                      setTransactionPin(e.target.value.replace(/\D/g, "").slice(0, 6));
+                      const next = e.target.value.replace(/\D/g, "").slice(0, 6);
+                      setTransactionPin(next);
+                      // Close keyboard as soon as the 6th digit lands
+                      if (next.length === 6) {
+                        e.target.blur();
+                      }
                     }}
                     className="absolute inset-0 opacity-0 cursor-pointer"
-                    autoFocus
+                    autoFocus={!biometricAvailable}
                     aria-label="Transaction PIN"
                     autoComplete="one-time-code"
                     name="vevu_secure_txn_pin"
+                    disabled={authBusy}
                   />
                   {[...Array(6)].map((_, i) => (
                     <div
@@ -2045,21 +2248,26 @@ function PurchasePage() {
                           : transactionPin.length > i
                           ? "border-primary/50 bg-primary/10 text-primary"
                           : "border-border bg-secondary text-foreground"
-                      }`}
+                      } ${authBusy ? "opacity-50" : ""}`}
                     >
                       {transactionPin.length > i ? "•" : ""}
                     </div>
                   ))}
                 </div>
-                {pinError && (
-                  <div role="alert" className="mt-4 p-3 rounded-lg bg-destructive/10 text-destructive text-sm text-center flex items-center justify-center gap-2">
-                    <AlertCircle className="h-4 w-4 shrink-0" /> {pinError}
+
+                {(pinError || biometricError) && (
+                  <div
+                    role="alert"
+                    className="mt-4 p-3 rounded-lg bg-destructive/10 text-destructive text-sm text-center flex items-center justify-center gap-2"
+                  >
+                    <AlertCircle className="h-4 w-4 shrink-0" /> {pinError || biometricError}
                   </div>
                 )}
+
                 <div className="mt-8 flex gap-3">
                   <button
                     type="button"
-                    disabled={loading}
+                    disabled={authBusy}
                     onClick={closePinModal}
                     className="flex-1 py-3 rounded-xl bg-secondary text-foreground font-semibold hover:bg-secondary/80 transition disabled:opacity-50"
                   >
@@ -2068,7 +2276,7 @@ function PurchasePage() {
                   <button
                     type="button"
                     onClick={confirmPurchase}
-                    disabled={loading || transactionPin.length !== 6}
+                    disabled={authBusy || transactionPin.length !== 6}
                     className="flex-[2] py-3 rounded-xl bg-primary text-primary-foreground font-bold shadow-md disabled:opacity-50 flex items-center justify-center gap-2 transition"
                   >
                     {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : "Confirm Payment"}
