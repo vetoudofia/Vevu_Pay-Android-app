@@ -14,7 +14,6 @@ import {
   Copy,
   Check,
   Gift,
-  PiggyBank,
   ChevronRight,
   Wallet,
   Volume2,
@@ -22,6 +21,7 @@ import {
   Building2,
   Share2,
   BarChart3,
+  Gamepad2,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { fetchWalletBalance } from "@/lib/user-data";
@@ -702,44 +702,23 @@ function Dashboard() {
         </div>
       </section>
 
-      {/* PROMO BANNER: REFER & EARN */}
+      {/* PROMO BANNER: NEW DIGITAL SERVICES (Games, Gift Cards & eSIM) */}
       <Link
-        to="/referrals"
-        className="group relative flex items-center justify-between overflow-hidden rounded-3xl border border-purple-500/30 bg-gradient-to-r from-purple-950/40 via-slate-900 to-slate-950 p-4 shadow-md transition hover:border-purple-500/60"
+        to="/all-services"
+        className="group relative flex items-center justify-between overflow-hidden rounded-3xl border border-orange-500/30 bg-gradient-to-r from-orange-950/40 via-slate-900 to-slate-950 p-4 shadow-md transition hover:border-orange-500/60"
       >
         <div className="flex items-center gap-3.5">
-          <div className="rounded-2xl border border-purple-500/20 bg-purple-500/20 p-3">
-            <Gift className="h-5 w-5 text-purple-400" />
+          <div className="rounded-2xl border border-orange-500/20 bg-orange-500/20 p-3">
+            <Gamepad2 className="h-5 w-5 text-orange-400" />
           </div>
           <div>
-            <p className="text-sm font-bold text-white">Refer & Earn ₦50</p>
+            <p className="text-sm font-bold text-white">New: Games, Gift Cards & eSIM</p>
             <p className="mt-0.5 text-xs text-slate-400">
-              Invite friends and get rewarded when they buy.
+              Top up games, buy gift cards, and travel eSIMs.
             </p>
           </div>
         </div>
-        <div className="rounded-full bg-purple-500/10 p-2 text-purple-400 transition group-hover:bg-purple-500/20">
-          <ChevronRight className="h-4 w-4 transition group-hover:translate-x-0.5" />
-        </div>
-      </Link>
-
-      {/* PROMO BANNER: SAVINGS */}
-      <Link
-        to="/savings"
-        className="group relative flex items-center justify-between overflow-hidden rounded-3xl border border-emerald-500/30 bg-gradient-to-r from-emerald-950/40 via-slate-900 to-slate-950 p-4 shadow-md transition hover:border-emerald-500/60"
-      >
-        <div className="flex items-center gap-3.5">
-          <div className="rounded-2xl border border-emerald-500/20 bg-emerald-500/20 p-3">
-            <PiggyBank className="h-5 w-5 text-emerald-400" />
-          </div>
-          <div>
-            <p className="text-sm font-bold text-white">Save for something</p>
-            <p className="mt-0.5 text-xs text-slate-400">
-              Set a goal, save daily or weekly.
-            </p>
-          </div>
-        </div>
-        <div className="rounded-full bg-emerald-500/10 p-2 text-emerald-400 transition group-hover:bg-emerald-500/20">
+        <div className="rounded-full bg-orange-500/10 p-2 text-orange-400 transition group-hover:bg-orange-500/20">
           <ChevronRight className="h-4 w-4 transition group-hover:translate-x-0.5" />
         </div>
       </Link>
