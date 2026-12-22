@@ -9,6 +9,8 @@ import {
   Gift,
   ArrowLeft,
   PiggyBank,
+  Gamepad2,
+  Globe,
 } from "lucide-react";
 
 export const Route = createFileRoute("/_authenticated/all-services")({
@@ -16,13 +18,30 @@ export const Route = createFileRoute("/_authenticated/all-services")({
   component: AllServices,
 });
 
-interface ServiceTile {
-  name: string;
-  icon: typeof CreditCard;
-  tint: string;
-  to: "/purchase/$service" | "/savings" | "/referrals";
-  params?: { service: "airtime" | "data" | "tv" | "electricity" | "bet" | "education" };
-}
+type PurchaseServiceKey = "airtime" | "data" | "tv" | "electricity" | "bet";
+type GsubzServiceKey = "games" | "gift_cards" | "esim" | "education";
+
+type ServiceTile =
+  | {
+      name: string;
+      icon: typeof CreditCard;
+      tint: string;
+      to: "/purchase/$service";
+      service: PurchaseServiceKey;
+    }
+  | {
+      name: string;
+      icon: typeof CreditCard;
+      tint: string;
+      to: "/gsubz/$service";
+      service: GsubzServiceKey;
+    }
+  | {
+      name: string;
+      icon: typeof CreditCard;
+      tint: string;
+      to: "/savings" | "/referrals";
+    };
 
 const categories: Array<{
   name: string;
@@ -38,42 +57,69 @@ const categories: Array<{
         icon: CreditCard,
         tint: "from-blue-600/30 via-cyan-500/20 to-blue-900/40 border-blue-500/30 text-cyan-400",
         to: "/purchase/$service",
-        params: { service: "airtime" },
+        service: "airtime",
       },
       {
         name: "Data",
         icon: Wifi,
         tint: "from-cyan-600/30 via-emerald-500/20 to-teal-900/40 border-cyan-500/30 text-teal-400",
         to: "/purchase/$service",
-        params: { service: "data" },
+        service: "data",
       },
       {
         name: "Cable TV",
         icon: Tv,
         tint: "from-purple-600/30 via-blue-500/20 to-indigo-900/40 border-purple-500/30 text-purple-400",
         to: "/purchase/$service",
-        params: { service: "tv" },
+        service: "tv",
       },
       {
         name: "Electricity",
         icon: Zap,
         tint: "from-amber-600/30 via-orange-500/20 to-amber-950/40 border-amber-500/30 text-amber-400",
         to: "/purchase/$service",
-        params: { service: "electricity" },
+        service: "electricity",
       },
       {
         name: "Betting",
         icon: Dice6,
         tint: "from-fuchsia-600/30 via-pink-500/20 to-purple-950/40 border-fuchsia-500/30 text-pink-400",
         to: "/purchase/$service",
-        params: { service: "bet" },
+        service: "bet",
       },
       {
         name: "Exam Pins",
         icon: BookOpen,
         tint: "from-indigo-600/30 via-blue-500/20 to-indigo-950/40 border-indigo-500/30 text-indigo-400",
-        to: "/purchase/$service",
-        params: { service: "education" },
+        to: "/gsubz/$service",
+        service: "education",
+      },
+    ],
+  },
+  {
+    name: "Digital Services",
+    icon: Gamepad2,
+    services: [
+      {
+        name: "Games",
+        icon: Gamepad2,
+        tint: "from-orange-600/30 via-amber-500/20 to-orange-950/40 border-orange-500/30 text-orange-400",
+        to: "/gsubz/$service",
+        service: "games",
+      },
+      {
+        name: "Gift Cards",
+        icon: Gift,
+        tint: "from-red-600/30 via-rose-500/20 to-red-950/40 border-red-500/30 text-red-400",
+        to: "/gsubz/$service",
+        service: "gift_cards",
+      },
+      {
+        name: "eSIM",
+        icon: Globe,
+        tint: "from-teal-600/30 via-sky-500/20 to-teal-950/40 border-teal-500/30 text-teal-400",
+        to: "/gsubz/$service",
+        service: "esim",
       },
     ],
   },
@@ -118,9 +164,25 @@ function ServiceButton({ service }: { service: ServiceTile }) {
     </>
   );
 
-  if (service.to === "/purchase/$service" && service.params) {
+  if (service.to === "/purchase/$service") {
     return (
-      <Link to="/purchase/$service" params={service.params} className={className}>
+      <Link
+        to="/purchase/$service"
+        params={{ service: service.service }}
+        className={className}
+      >
+        {content}
+      </Link>
+    );
+  }
+
+  if (service.to === "/gsubz/$service") {
+    return (
+      <Link
+        to="/gsubz/$service"
+        params={{ service: service.service }}
+        className={className}
+      >
         {content}
       </Link>
     );
