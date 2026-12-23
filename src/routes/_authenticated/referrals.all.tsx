@@ -1,32 +1,51 @@
-// src/routes/_authenticated/referrals.all.tsx
+
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { ArrowLeft, Loader2, AlertCircle, User } from "lucide-react";
+import {
+  ArrowLeft,
+  Loader2,
+  AlertCircle,
+  User,
+  Gift,
+} from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useAuth } from "@/hooks/use-auth";
 
+interface ReferredProfile {
+  id: string;
+  full_name: string | null;
+}
+
 interface Referral {
   id: string;
-  referred_user_email?: string | null;
   bonus: number;
   created_at: string;
-  referred_user_id?: string;
+  referred_user_id: string;
   referrer_id: string;
-  first_purchase_paid?: boolean;
+  first_purchase_paid: boolean;
+  referredProfile?: ReferredProfile;
 }
 
 const PAGE_SIZE = 20;
 
 export const Route = createFileRoute("/_authenticated/referrals/all")({
-  head: () => ({ meta: [{ title: "All Referrals — VevuPay" }] }),
+  head: () => ({
+    meta: [{ title: "All Referrals — VevuPay" }],
+  }),
   component: AllReferralsPage,
 });
+
+function formatMoney(amount: number) {
+  return `₦${Number(amount || 0).toLocaleString("en-NG", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}`;
+}
 
 function AllReferralsPage() {
   const { user } = useAuth();
   const navigate = useNavigate();
 
-  // ─── Fetch Paginated Referrals ──────────────────────────────
   const {
     data,
     fetchNextPage,
@@ -34,140 +53,243 @@ function AllReferralsPage() {
     isFetchingNextPage,
     isLoading,
     error,
+    refetch,
   } = useInfiniteQuery({
     queryKey: ["referrals", "all", user?.id],
     enabled: !!user,
     initialPageParam: 0,
+
     queryFn: async ({ pageParam = 0 }) => {
       const from = pageParam * PAGE_SIZE;
       const to = from + PAGE_SIZE - 1;
 
-      const { data, error } = await supabase
+      const { data: referralRows, error: referralError } = await supabase
         .from("referrals")
-        .select("id, referred_user_email, bonus, created_at, referred_user_id, referrer_id, first_purchase_paid")
+        .select(
+          "id, bonus, created_at, referred_user_id, referrer_id, first_purchase_paid"
+        )
         .eq("referrer_id", user!.id)
         .order("created_at", { ascending: false })
         .range(from, to);
 
-      if (error) throw error;
-      return data as Referral[];
+      if (referralError) throw referralError;
+
+      const referrals = (referralRows || []) as Referral[];
+
+      // Fetch profile names for this page only.
+      // Email addresses are deliberately not selected.
+      const referredUserIds = [
+        ...new Set(
+          referrals
+            .map((referral) => referral.referred_user_id)
+            .filter(Boolean)
+        ),
+      ];
+
+      let referredProfiles: ReferredProfile[] = [];
+
+      if (referredUserIds.length > 0) {
+        const { data: profiles, error: profilesError } = await supabase
+          .from("profiles")
+          .select("id, full_name")
+          .in("id", referredUserIds);
+
+        if (profilesError) throw profilesError;
+
+        referredProfiles = (profiles || []) as ReferredProfile[];
+      }
+
+      const profileMap = new Map(
+        referredProfiles.map((profile) => [profile.id, profile])
+      );
+
+      return referrals.map((referral) => ({
+        ...referral,
+        referredProfile: profileMap.get(referral.referred_user_id),
+      }));
     },
+
     getNextPageParam: (lastPage, allPages) => {
-      // If the last page has exactly 20 items, there might be more. 
-      // Otherwise, we've reached the end.
-      return lastPage.length === PAGE_SIZE ? allPages.length : undefined;
+      return lastPage.length === PAGE_SIZE
+        ? allPages.length
+        : undefined;
     },
   });
 
-  // Flatten all pages into a single array for rendering
   const allReferrals = data?.pages.flat() || [];
 
-  // ─── Loading State ────────────────────────────────────────────
   if (isLoading) {
     return (
-      <div className="mx-auto max-w-3xl px-4 py-6 min-h-screen">
-        <div className="flex items-center justify-center py-20">
-          <Loader2 className="h-8 w-8 animate-spin text-primary" />
-          <span className="ml-3 text-sm text-muted-foreground">Loading all referrals...</span>
-        </div>
+      <div className="flex min-h-[50vh] flex-col items-center justify-center gap-3">
+        <Loader2 className="h-8 w-8 animate-spin text-primary" />
+        <p className="text-sm text-muted-foreground">
+          Loading all referrals...
+        </p>
       </div>
     );
   }
 
-  // ─── Error State ────────────────────────────────────────────
   if (error) {
     return (
-      <div className="mx-auto max-w-3xl px-4 py-6">
+      <div className="mx-auto max-w-3xl py-6">
         <button
           onClick={() => navigate({ to: "/referrals" })}
-          className="mb-4 flex items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground transition"
+          className="mb-4 flex items-center gap-2 text-sm font-medium text-muted-foreground transition hover:text-foreground"
         >
-          <ArrowLeft className="h-4 w-4" /> Back to Referrals
+          <ArrowLeft className="h-4 w-4" />
+          Back to Referrals
         </button>
-        <div className="bg-destructive/10 border border-destructive/30 rounded-xl p-6 text-center">
-          <AlertCircle className="h-12 w-12 text-destructive mx-auto mb-3" />
-          <h3 className="text-lg font-semibold text-destructive">Failed to load referrals</h3>
-          <p className="text-sm text-muted-foreground mt-1">Please try again later.</p>
+
+        <div className="rounded-xl border border-destructive/30 bg-destructive/10 p-6 text-center">
+          <AlertCircle className="mx-auto mb-3 h-10 w-10 text-destructive" />
+
+          <h2 className="text-lg font-semibold text-destructive">
+            Failed to load referrals
+          </h2>
+
+          <p className="mt-1 text-sm text-muted-foreground">
+            Please try again later.
+          </p>
+
+          <button
+            onClick={() => refetch()}
+            className="mt-4 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground"
+          >
+            Try again
+          </button>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="mx-auto max-w-3xl px-4 py-6 space-y-6">
+    <div className="mx-auto max-w-3xl space-y-5 py-6">
       {/* Header */}
-      <div className="flex flex-col gap-2">
+      <div>
         <button
           onClick={() => navigate({ to: "/referrals" })}
-          className="flex items-center gap-2 text-sm font-medium text-muted-foreground hover:text-foreground transition w-fit"
+          className="mb-4 flex w-fit items-center gap-2 text-sm font-medium text-muted-foreground transition hover:text-foreground"
         >
-          <ArrowLeft className="h-4 w-4" /> Back
+          <ArrowLeft className="h-4 w-4" />
+          Back to Referrals
         </button>
-        <h1 className="text-2xl font-bold tracking-tight">All Referrals</h1>
-        <p className="text-sm text-muted-foreground">
+
+        <h1 className="text-2xl font-bold">All Referrals</h1>
+
+        <p className="mt-1 text-sm text-muted-foreground">
           Complete history of everyone who signed up using your code.
+        </p>
+
+        <p className="mt-3 text-xs font-medium text-muted-foreground">
+          {allReferrals.length} referral
+          {allReferrals.length === 1 ? "" : "s"} loaded
         </p>
       </div>
 
-      {/* List */}
+      {/* Referral list */}
       {allReferrals.length === 0 ? (
-        <div className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 flex flex-col items-center gap-3 p-10 text-center">
+        <div className="flex flex-col items-center gap-3 rounded-xl border border-gray-100 bg-white p-10 text-center shadow-sm dark:border-gray-700 dark:bg-gray-800">
           <div className="grid h-14 w-14 place-items-center rounded-full bg-gray-100 dark:bg-gray-700">
             <User className="h-6 w-6 text-muted-foreground" />
           </div>
+
           <p className="text-sm font-medium">No referrals yet</p>
-          <p className="text-xs text-muted-foreground">Share your code to start building your list.</p>
+
+          <p className="text-xs text-muted-foreground">
+            Share your code to start building your list.
+          </p>
         </div>
       ) : (
         <div className="space-y-4">
           <ul className="space-y-2">
-            {allReferrals.map((r) => (
-              <li
-                key={r.id}
-                className="bg-white dark:bg-gray-800 rounded-xl shadow-sm border border-gray-100 dark:border-gray-700 flex items-center justify-between p-4"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="grid h-10 w-10 place-items-center rounded-full bg-gradient-to-r from-blue-500 to-green-500 text-sm font-bold text-white">
-                    {r.referred_user_email
-                      ? r.referred_user_email.charAt(0).toUpperCase()
-                      : "U"}
-                  </div>
-                  <div>
-                    <p className="text-sm font-semibold">
-                      {r.referred_user_email || "Anonymous User"}
-                    </p>
-                    <p className="text-xs text-muted-foreground">
-                      Joined{" "}
-                      {new Date(r.created_at).toLocaleDateString("en-NG", {
-                        month: "short",
-                        day: "numeric",
-                        year: "numeric",
-                      })}
-                    </p>
-                  </div>
-                </div>
-                <div className="text-right">
-                  {r.first_purchase_paid ? (
-                    <span className="text-xs px-2 py-0.5 bg-green-500/20 text-green-500 rounded-full">
-                      ✓ Bonus Paid
+            {allReferrals.map((referral) => {
+              const referredName =
+                referral.referredProfile?.full_name?.trim() ||
+                "VevuPay User";
+
+              const initial = referredName.charAt(0).toUpperCase();
+              const isPaid = referral.first_purchase_paid;
+
+              return (
+                <li
+                  key={referral.id}
+                  className="rounded-xl border border-gray-100 bg-white p-4 shadow-sm dark:border-gray-700 dark:bg-gray-800"
+                >
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <div
+                        className={`grid h-10 w-10 shrink-0 place-items-center rounded-full text-sm font-bold text-white ${
+                          isPaid
+                            ? "bg-gradient-to-br from-green-500 to-emerald-600"
+                            : "bg-gradient-to-br from-blue-500 to-green-500"
+                        }`}
+                      >
+                        {initial}
+                      </div>
+
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold">
+                          {referredName}
+                        </p>
+
+                        <p className="mt-1 text-xs text-muted-foreground">
+                          Joined{" "}
+                          {new Date(
+                            referral.created_at
+                          ).toLocaleDateString("en-NG", {
+                            month: "short",
+                            day: "numeric",
+                            year: "numeric",
+                          })}
+                        </p>
+                      </div>
+                    </div>
+
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-1 text-xs ${
+                        isPaid
+                          ? "bg-green-500/20 text-green-600 dark:text-green-400"
+                          : "bg-yellow-500/20 text-yellow-600 dark:text-yellow-400"
+                      }`}
+                    >
+                      {isPaid ? "✓ Bonus Paid" : "Awaiting Purchase"}
                     </span>
-                  ) : (
-                    <span className="text-xs px-2 py-0.5 bg-yellow-500/20 text-yellow-600 dark:text-yellow-400 rounded-full">
-                      Awaiting Purchase
-                    </span>
-                  )}
-                </div>
-              </li>
-            ))}
+                  </div>
+
+                  <div className="mt-4 flex items-center justify-between border-t border-gray-100 pt-3 dark:border-gray-700">
+                    <div>
+                      <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                        {isPaid ? "Reward paid" : "Expected reward"}
+                      </p>
+
+                      <p
+                        className={`mt-1 text-sm font-bold ${
+                          isPaid
+                            ? "text-green-600 dark:text-green-400"
+                            : "text-yellow-600 dark:text-yellow-400"
+                        }`}
+                      >
+                        {formatMoney(referral.bonus || 50)}
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2 text-xs text-muted-foreground">
+                      <Gift className="h-4 w-4" />
+                      {isPaid ? "Qualified" : "Not yet qualified"}
+                    </div>
+                  </div>
+                </li>
+              );
+            })}
           </ul>
 
-          {/* Load More Button */}
+          {/* Load more */}
           {hasNextPage && (
             <div className="flex justify-center pt-4">
               <button
                 onClick={() => fetchNextPage()}
                 disabled={isFetchingNextPage}
-                className="flex items-center gap-2 px-6 py-2.5 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-full text-sm font-medium hover:bg-gray-50 dark:hover:bg-gray-700 transition disabled:opacity-50"
+                className="flex items-center gap-2 rounded-full border border-gray-200 bg-white px-6 py-2.5 text-sm font-medium transition hover:bg-gray-50 disabled:opacity-50 dark:border-gray-700 dark:bg-gray-800 dark:hover:bg-gray-700"
               >
                 {isFetchingNextPage ? (
                   <>
@@ -182,7 +304,7 @@ function AllReferralsPage() {
           )}
 
           {!hasNextPage && allReferrals.length > 0 && (
-            <p className="text-center text-xs text-muted-foreground pt-4 pb-8">
+            <p className="pb-8 pt-4 text-center text-xs text-muted-foreground">
               You've reached the end of your referral list.
             </p>
           )}
