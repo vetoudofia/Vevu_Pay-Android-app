@@ -1,5 +1,10 @@
 
-import { createFileRoute, Link } from "@tanstack/react-router";
+import {
+  createFileRoute,
+  Link,
+  Outlet,
+  useRouterState,
+} from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import {
   Copy,
@@ -64,6 +69,13 @@ function formatMoney(amount: number) {
 function ReferralsPage() {
   const { user } = useAuth();
 
+  // The all-referrals route is a child of this route.
+  // Render the child instead of displaying the overview alongside it.
+  const isAllReferralsPage = useRouterState({
+    select: (state) =>
+      state.location.pathname.replace(/\/+$/, "") === "/referrals/all",
+  });
+
   const {
     data: profile,
     isLoading: profileLoading,
@@ -71,7 +83,7 @@ function ReferralsPage() {
     refetch: refetchProfile,
   } = useQuery({
     queryKey: ["profile", user?.id],
-    enabled: !!user,
+    enabled: !!user && !isAllReferralsPage,
     queryFn: async () => {
       const { data, error } = await supabase
         .from("profiles")
@@ -91,7 +103,7 @@ function ReferralsPage() {
     refetch: refetchReferrals,
   } = useQuery({
     queryKey: ["referrals", user?.id],
-    enabled: !!user,
+    enabled: !!user && !isAllReferralsPage,
     queryFn: async () => {
       const { data: referralRows, error: referralError } = await supabase
         .from("referrals")
@@ -105,7 +117,7 @@ function ReferralsPage() {
 
       const referrals = (referralRows || []) as Referral[];
 
-      // Fetch referred users' names only. Never request their email addresses.
+      // Fetch names only. Never request referred users' email addresses.
       const referredUserIds = [
         ...new Set(
           referrals
@@ -153,16 +165,18 @@ function ReferralsPage() {
     },
   });
 
+  // Render the nested full-referrals route.
+  if (isAllReferralsPage) {
+    return <Outlet />;
+  }
+
   const code = profile?.referral_code || "—";
 
-  // Permanent referral URL. Its destination can be changed centrally later.
   const link = profile?.referral_code
     ? `${REFERRAL_BASE_URL}/${encodeURIComponent(profile.referral_code)}`
     : "";
 
   const allReferrals = referralsData?.all ?? [];
-
-  // Only the two newest referrals appear on the main screen.
   const recentReferrals = allReferrals.slice(0, 2);
 
   const totalReferrals = referralsData?.totalCount ?? 0;
@@ -235,7 +249,6 @@ Let's enjoy convenient payments together! 🚀`;
     toast.success("Referral information updated.");
   };
 
-  // Loading state.
   if (isLoading) {
     return (
       <div className="mx-auto max-w-3xl px-4 py-6">
@@ -255,7 +268,6 @@ Let's enjoy convenient payments together! 🚀`;
     );
   }
 
-  // Error state.
   if (hasError) {
     return (
       <div className="mx-auto max-w-3xl px-4 py-6">
@@ -299,7 +311,6 @@ Let's enjoy convenient payments together! 🚀`;
       <div className="overflow-hidden rounded-2xl border border-gray-100 bg-white shadow-sm dark:border-gray-700 dark:bg-gray-800">
         <div className="relative bg-gradient-to-r from-blue-500 via-cyan-500 to-green-500 p-6 text-white sm:p-8">
           <div className="pointer-events-none absolute -right-10 -top-10 h-40 w-40 rounded-full bg-white/15 blur-2xl" />
-
           <div className="pointer-events-none absolute -bottom-16 -left-10 h-40 w-40 rounded-full bg-black/20 blur-2xl" />
 
           <p className="text-[11px] font-semibold uppercase tracking-[0.2em] opacity-90">
@@ -360,11 +371,9 @@ Let's enjoy convenient payments together! 🚀`;
               Total
             </p>
           </div>
-
           <p className="mt-1 text-2xl font-bold text-primary">
             {totalReferrals}
           </p>
-
           <p className="mt-1 hidden text-xs text-muted-foreground sm:block">
             Registered referrals
           </p>
@@ -377,11 +386,9 @@ Let's enjoy convenient payments together! 🚀`;
               Pending
             </p>
           </div>
-
           <p className="mt-1 text-2xl font-bold text-yellow-500">
             {pendingCount}
           </p>
-
           <p className="mt-1 hidden text-xs text-muted-foreground sm:block">
             Awaiting purchase
           </p>
@@ -394,11 +401,9 @@ Let's enjoy convenient payments together! 🚀`;
               Paid
             </p>
           </div>
-
           <p className="mt-1 text-2xl font-bold text-green-500">
             {paidCount}
           </p>
-
           <p className="mt-1 hidden text-xs text-muted-foreground sm:block">
             Rewards earned
           </p>
@@ -412,11 +417,9 @@ Let's enjoy convenient payments together! 🚀`;
             <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               Total referral earnings
             </p>
-
             <p className="mt-1 text-2xl font-bold text-green-600 dark:text-green-400">
               {formatMoney(profile?.referral_earnings || 0)}
             </p>
-
             <p className="mt-1 text-xs text-muted-foreground">
               Rewards actually earned from qualifying referrals.
             </p>
@@ -441,12 +444,10 @@ Let's enjoy convenient payments together! 🚀`;
             🎁 <strong>₦30 signup bonus</strong> for every new user who
             successfully registers.
           </p>
-
           <p>
             💰 <strong>₦50 referral reward</strong> for you when your referred
             friend completes their first successful purchase of ₦200 or more.
           </p>
-
           <p>
             ✨ <strong>5% cashback</strong> for your friend on their qualifying
             first purchase, subject to the existing cashback rules.
@@ -491,7 +492,6 @@ Let's enjoy convenient payments together! 🚀`;
               <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-gradient-to-r from-blue-500 to-green-500 text-sm font-bold text-white">
                 {step.n}
               </span>
-
               <div>
                 <p className="text-sm font-semibold">{step.t}</p>
                 <p className="mt-0.5 text-xs text-muted-foreground">
@@ -516,7 +516,6 @@ Let's enjoy convenient payments together! 🚀`;
               <Users className="h-4 w-4 text-primary" />
               Recent Referrals
             </h2>
-
             <p className="mt-1 text-xs text-muted-foreground">
               Your two most recently registered referrals.
             </p>
@@ -531,8 +530,6 @@ Let's enjoy convenient payments together! 🚀`;
           <ul className="space-y-3">
             {recentReferrals.map((referral) => {
               const isPaid = referral.first_purchase_paid;
-
-              // Never display referred users' email addresses.
               const referredName =
                 referral.referredProfile?.full_name?.trim() ||
                 "VevuPay User";
@@ -560,7 +557,6 @@ Let's enjoy convenient payments together! 🚀`;
                         <p className="truncate text-sm font-semibold">
                           {referredName}
                         </p>
-
                         <p className="mt-0.5 text-xs text-muted-foreground">
                           Registered {formatDate(referral.created_at)}
                         </p>
@@ -583,7 +579,6 @@ Let's enjoy convenient payments together! 🚀`;
                       <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
                         {isPaid ? "Reward earned" : "Expected reward"}
                       </p>
-
                       <p
                         className={`mt-1 text-sm font-bold ${
                           isPaid
@@ -599,7 +594,6 @@ Let's enjoy convenient payments together! 🚀`;
                       <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
                         Qualification
                       </p>
-
                       <p className="mt-1 text-xs font-medium">
                         {isPaid
                           ? "Purchase completed"
@@ -614,14 +608,11 @@ Let's enjoy convenient payments together! 🚀`;
         ) : (
           <div className="rounded-xl border border-dashed border-gray-200 p-8 text-center dark:border-gray-700">
             <Gift className="mx-auto mb-3 h-8 w-8 text-muted-foreground" />
-
             <p className="text-sm font-semibold">No referrals yet</p>
-
             <p className="mt-1 text-xs text-muted-foreground">
               Share your referral code and your invited friends will appear
               here as soon as they register.
             </p>
-
             <button
               onClick={share}
               className="mt-4 inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition hover:bg-primary/90"
@@ -632,7 +623,6 @@ Let's enjoy convenient payments together! 🚀`;
           </div>
         )}
 
-        {/* View All appears only when there are more than two referrals. */}
         {showViewAll && (
           <Link
             to="/referrals/all"
