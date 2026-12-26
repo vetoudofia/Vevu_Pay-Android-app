@@ -1,4 +1,3 @@
-// src/components/AppShell.tsx
 import { Link, Outlet, useLocation, useNavigate } from "@tanstack/react-router";
 import { useEffect } from "react";
 import { Home, Wallet, History, Settings, LogOut, Moon, Sun, Grid3x3 } from "lucide-react";
@@ -71,11 +70,11 @@ export function AppShell() {
         </div>
       </header>
 
-      <main className="vevupay-app-content mx-auto w-full max-w-4xl flex-1 px-4 pb-28 pt-6">
+      <main className="vevupay-app-content mx-auto w-full max-w-4xl flex-1 px-4 pb-[calc(7rem+env(safe-area-inset-bottom,0px))] pt-6">
         <Outlet />
       </main>
 
-      <nav className="vevupay-bottom-nav fixed bottom-0 left-0 right-0 z-40 border-t border-border bg-card/95 backdrop-blur-xl">
+      <nav className="vevupay-bottom-nav border-t border-border bg-card/95 backdrop-blur-xl">
         <ul className="mx-auto flex max-w-4xl items-center justify-around">
           {navItems.map(({ to, label, icon: Icon }) => {
             const active =
