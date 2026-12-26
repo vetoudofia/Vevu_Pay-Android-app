@@ -187,15 +187,6 @@ async function callCatalogue(params: Record<string, string>): Promise<any> {
 // ---------------------------------------------------------------------
 // Biometric helpers — Android bridge
 // ---------------------------------------------------------------------
-// The Android WebView exposes a JS bridge that:
-//   1. Creates a challenge in `device_transaction_challenges` (INSERT)
-//      — tied to the user's device record, this reference, and this payload hash
-//   2. Prompts the user for fingerprint/face
-//   3. Signs the challenge with the device's ECDSA P-256 private key
-//   4. Returns { device_id, challenge_id, nonce, signature }
-//
-// Adjust `getBiometricBridge()` if your Android app uses a different
-// JS interface name or method.
 function getBiometricBridge(): any {
   const w = window as any;
   return w.VevuPayAndroid || w.AndroidBiometric || w.Android || null;
@@ -272,8 +263,6 @@ async function requestBiometricSignature(params: {
   }
 }
 
-// Builds the same `details` object the backend computes for
-// canonicalPurchaseAuthorizationPayload — must match key order exactly.
 function buildAuthDetails(
   category: string,
   body: Record<string, unknown>,
@@ -355,6 +344,7 @@ function PurchaseGsubzPage() {
   const [pin, setPin] = useState("");
   const [pinError, setPinError] = useState<string | null>(null);
   const [biometricError, setBiometricError] = useState<string | null>(null);
+  const [biometricReason, setBiometricReason] = useState<string | null>(null);
   const [biometricInProgress, setBiometricInProgress] = useState(false);
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -371,6 +361,7 @@ function PurchaseGsubzPage() {
     setPin("");
     setPinError(null);
     setBiometricError(null);
+    setBiometricReason(null);
     setBiometricInProgress(false);
     setBiometricAvailable(false);
     setApiError(null);
@@ -383,14 +374,47 @@ function PurchaseGsubzPage() {
 
     let cancelled = false;
     setBiometricAvailable(false);
+    setBiometricReason(null);
     setBiometricError(null);
     setBiometricInProgress(false);
 
     (async () => {
-      const enabled = await isTransactionBiometricEnabled();
-      if (!cancelled) {
-        setBiometricAvailable(enabled && isBiometricBridgeAvailable());
+      let enabled = false;
+      try {
+        enabled = await isTransactionBiometricEnabled();
+      } catch (err) {
+        console.warn("[Biometric] gsubz isTransactionBiometricEnabled threw:", err);
+        if (!cancelled) {
+          setBiometricReason("Could not read biometric setting.");
+        }
+        return;
       }
+
+      const bridge = getBiometricBridge();
+      const bridgeReady = isBiometricBridgeAvailable();
+
+      console.info("[Biometric] gsubz modal check", {
+        enabled,
+        bridgeReady,
+        hasBridgeObject: Boolean(bridge),
+        bridgeKeys: bridge ? Object.getOwnPropertyNames(bridge) : [],
+      });
+
+      if (cancelled) return;
+
+      if (!enabled) {
+        setBiometricReason("Transaction biometrics are off for this session/account.");
+        setBiometricAvailable(false);
+        return;
+      }
+
+      if (!bridgeReady) {
+        setBiometricReason("Android biometric bridge is not attached in this WebView.");
+        setBiometricAvailable(false);
+        return;
+      }
+
+      setBiometricAvailable(true);
     })();
 
     return () => {
@@ -437,6 +461,7 @@ function PurchaseGsubzPage() {
       setPin("");
       setPinError(null);
       setBiometricError(null);
+      setBiometricReason(null);
       setShowPin(true);
     } catch (err: any) {
       setApiError(getCleanErrorMessage(err));
@@ -445,20 +470,19 @@ function PurchaseGsubzPage() {
     }
   };
 
-  // Handles the successful purchase response — shared between PIN and biometric
   const finalizeSuccess = (amount: number) => {
     toast.success("Purchase successful!");
     setSuccessAmount(amount);
     setShowPin(false);
     setPin("");
     setBiometricError(null);
+    setBiometricReason(null);
     setPinContext(null);
     setShowSuccess(true);
     queryClient.invalidateQueries({ queryKey: ["wallet", user?.id] });
     queryClient.invalidateQueries({ queryKey: ["transactions", user?.id] });
   };
 
-  // ─── PIN flow ───────────────────────────────────────────────────
   const executePurchaseWithPin = async () => {
     if (submitting || !pinContext) return;
     if (!/^\d{6}$/.test(pin)) {
@@ -507,7 +531,6 @@ function PurchaseGsubzPage() {
     }
   };
 
-  // ─── Biometric flow ────────────────────────────────────────────
   const executePurchaseWithBiometric = async () => {
     if (submitting || biometricInProgress || !pinContext || !user) return;
 
@@ -569,7 +592,6 @@ function PurchaseGsubzPage() {
         res?.error || res?.message || "Purchase failed",
       );
 
-      // Biometric-specific failures — stay on modal, show error
       if (
         cleanMsg.toLowerCase().includes("biometric") ||
         cleanMsg.toLowerCase().includes("authorization")
@@ -578,7 +600,6 @@ function PurchaseGsubzPage() {
         return;
       }
 
-      // Other errors — close modal, show full error
       setShowPin(false);
       setPin("");
       setPinContext(null);
@@ -616,6 +637,7 @@ function PurchaseGsubzPage() {
           setPin={setPin}
           pinError={pinError}
           biometricAvailable={biometricAvailable}
+          biometricReason={biometricReason}
           biometricInProgress={biometricInProgress}
           biometricError={biometricError}
           submitting={submitting}
@@ -627,6 +649,7 @@ function PurchaseGsubzPage() {
             setPin("");
             setPinError(null);
             setBiometricError(null);
+            setBiometricReason(null);
             setPinContext(null);
           }}
           inputRef={pinInputRef}
@@ -1823,7 +1846,7 @@ function EducationFlow({
 function AuthModal({
   amount, productName, serviceLabel,
   pin, setPin, pinError,
-  biometricAvailable, biometricInProgress, biometricError,
+  biometricAvailable, biometricReason, biometricInProgress, biometricError,
   submitting,
   onPinConfirm, onBiometricTap, onCancel, inputRef,
 }: {
@@ -1834,6 +1857,7 @@ function AuthModal({
   setPin: (v: string) => void;
   pinError: string | null;
   biometricAvailable: boolean;
+  biometricReason: string | null;
   biometricInProgress: boolean;
   biometricError: string | null;
   submitting: boolean;
@@ -1915,7 +1939,6 @@ function AuthModal({
               onChange={(e) => {
                 const next = e.target.value.replace(/\D/g, "").slice(0, 6);
                 setPin(next);
-                // Close keyboard as soon as the 6th digit lands
                 if (next.length === 6) {
                   e.target.blur();
                 }
@@ -1941,6 +1964,12 @@ function AuthModal({
               </div>
             ))}
           </div>
+
+          {!biometricAvailable && biometricReason && (
+            <p className="mt-3 text-center text-xs text-muted-foreground">
+              {biometricReason}
+            </p>
+          )}
 
           {displayError && (
             <div
