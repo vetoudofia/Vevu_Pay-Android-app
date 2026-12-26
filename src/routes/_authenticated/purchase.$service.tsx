@@ -27,6 +27,7 @@ import { PageHeader } from "@/components/PageHeader";
 import { detectNetworkSlug, detectNetworkName } from "@/lib/network-detector";
 import { SuccessScreen } from "@/components/SuccessScreen";
 import { ErrorPopup } from "@/components/ErrorPopup";
+import { isTransactionBiometricEnabled } from "@/lib/device-biometrics";
 
 type CouponInfo = {
   code: string;
@@ -494,11 +495,23 @@ function PurchasePage() {
   };
 
   useEffect(() => {
-    if (pinModalOpen) {
-      setBiometricAvailable(isBiometricBridgeAvailable());
-      setBiometricError(null);
-      setBiometricInProgress(false);
-    }
+    if (!pinModalOpen) return;
+
+    let cancelled = false;
+    setBiometricAvailable(false);
+    setBiometricError(null);
+    setBiometricInProgress(false);
+
+    (async () => {
+      const enabled = await isTransactionBiometricEnabled();
+      if (!cancelled) {
+        setBiometricAvailable(enabled && isBiometricBridgeAvailable());
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [pinModalOpen]);
 
   const { data: wallet } = useQuery({
@@ -1113,6 +1126,15 @@ function PurchasePage() {
   // Unified purchase handler — handles both PIN and biometric auth
   const executePurchase = async (mode: "pin" | "biometric") => {
     if (submitInFlightRef.current) return;
+
+    if (mode === "biometric") {
+      const biometricEnabled = await isTransactionBiometricEnabled();
+      if (!biometricEnabled || !isBiometricBridgeAvailable()) {
+        setBiometricAvailable(false);
+        setBiometricError("Purchase biometrics are not enabled for this device. Use your Transaction PIN.");
+        return;
+      }
+    }
 
     if (isNetworkMismatch) {
       closePinModal();
