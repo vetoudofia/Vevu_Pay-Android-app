@@ -12,6 +12,7 @@ import { callEdgeFunction, supabase } from "@/lib/supabase";
 import { PageHeader } from "@/components/PageHeader";
 import { SuccessScreen } from "@/components/SuccessScreen";
 import { ErrorPopup } from "@/components/ErrorPopup";
+import { isTransactionBiometricEnabled } from "@/lib/device-biometrics";
 
 type GsubzService = "games" | "gift_cards" | "esim" | "education";
 
@@ -378,11 +379,23 @@ function PurchaseGsubzPage() {
   }, [key]);
 
   useEffect(() => {
-    if (showPin) {
-      setBiometricAvailable(isBiometricBridgeAvailable());
-      setBiometricError(null);
-      setBiometricInProgress(false);
-    }
+    if (!showPin) return;
+
+    let cancelled = false;
+    setBiometricAvailable(false);
+    setBiometricError(null);
+    setBiometricInProgress(false);
+
+    (async () => {
+      const enabled = await isTransactionBiometricEnabled();
+      if (!cancelled) {
+        setBiometricAvailable(enabled && isBiometricBridgeAvailable());
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
   }, [showPin]);
 
   const checkHasPin = async (): Promise<boolean> => {
@@ -497,6 +510,13 @@ function PurchaseGsubzPage() {
   // ─── Biometric flow ────────────────────────────────────────────
   const executePurchaseWithBiometric = async () => {
     if (submitting || biometricInProgress || !pinContext || !user) return;
+
+    const biometricEnabled = await isTransactionBiometricEnabled();
+    if (!biometricEnabled || !isBiometricBridgeAvailable()) {
+      setBiometricAvailable(false);
+      setBiometricError("Purchase biometrics are not enabled for this device. Use your Transaction PIN.");
+      return;
+    }
 
     setBiometricInProgress(true);
     setBiometricError(null);
