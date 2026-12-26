@@ -22,6 +22,8 @@ import { Route as AuthenticatedCreateCapsuleRouteImport } from './routes/_authen
 import { Route as AuthenticatedDashboardRouteImport } from './routes/_authenticated/dashboard'
 import { Route as AuthenticatedEarnMoreRouteImport } from './routes/_authenticated/earn-more'
 import { Route as AuthenticatedFundWalletRouteImport } from './routes/_authenticated/fund-wallet'
+import { Route as AuthenticatedGsubzServiceRouteImport } from './routes/_authenticated/gsubz.$service'
+import { Route as AuthenticatedAirtimeToCashRouteImport } from './routes/_authenticated/airtime-to-cash'
 import { Route as AuthenticatedHelpRouteImport } from './routes/_authenticated/help'
 import { Route as AuthenticatedNotificationsRouteImport } from './routes/_authenticated/notifications'
 import { Route as AuthenticatedOnboardingRouteImport } from './routes/_authenticated/onboarding'
@@ -107,6 +109,16 @@ const AuthenticatedEarnMoreRoute = AuthenticatedEarnMoreRouteImport.update({
 const AuthenticatedFundWalletRoute = AuthenticatedFundWalletRouteImport.update({
   id: '/fund-wallet',
   path: '/fund-wallet',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedGsubzServiceRoute = AuthenticatedGsubzServiceRouteImport.update({
+  id: '/gsubz/$service',
+  path: '/gsubz/$service',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedAirtimeToCashRoute = AuthenticatedAirtimeToCashRouteImport.update({
+  id: '/airtime-to-cash',
+  path: '/airtime-to-cash',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedHelpRoute = AuthenticatedHelpRouteImport.update({
@@ -230,6 +242,8 @@ export interface FileRoutesByFullPath {
   '/dashboard': typeof AuthenticatedDashboardRoute
   '/earn-more': typeof AuthenticatedEarnMoreRoute
   '/fund-wallet': typeof AuthenticatedFundWalletRoute
+  '/gsubz/$service': typeof AuthenticatedGsubzServiceRoute
+  '/airtime-to-cash': typeof AuthenticatedAirtimeToCashRoute
   '/help': typeof AuthenticatedHelpRoute
   '/notifications': typeof AuthenticatedNotificationsRoute
   '/onboarding': typeof AuthenticatedOnboardingRoute
@@ -263,6 +277,8 @@ export interface FileRoutesByTo {
   '/dashboard': typeof AuthenticatedDashboardRoute
   '/earn-more': typeof AuthenticatedEarnMoreRoute
   '/fund-wallet': typeof AuthenticatedFundWalletRoute
+  '/gsubz/$service': typeof AuthenticatedGsubzServiceRoute
+  '/airtime-to-cash': typeof AuthenticatedAirtimeToCashRoute
   '/help': typeof AuthenticatedHelpRoute
   '/notifications': typeof AuthenticatedNotificationsRoute
   '/onboarding': typeof AuthenticatedOnboardingRoute
@@ -299,6 +315,8 @@ export interface FileRoutesById {
   '/_authenticated/dashboard': typeof AuthenticatedDashboardRoute
   '/_authenticated/earn-more': typeof AuthenticatedEarnMoreRoute
   '/_authenticated/fund-wallet': typeof AuthenticatedFundWalletRoute
+  '/_authenticated/gsubz/$service': typeof AuthenticatedGsubzServiceRoute
+  '/_authenticated/airtime-to-cash': typeof AuthenticatedAirtimeToCashRoute
   '/_authenticated/help': typeof AuthenticatedHelpRoute
   '/_authenticated/notifications': typeof AuthenticatedNotificationsRoute
   '/_authenticated/onboarding': typeof AuthenticatedOnboardingRoute
@@ -336,6 +354,8 @@ export interface FileRouteTypes {
     | '/dashboard'
     | '/earn-more'
     | '/fund-wallet'
+    | '/gsubz/$service'
+    | '/airtime-to-cash'
     | '/help'
     | '/notifications'
     | '/onboarding'
@@ -369,6 +389,8 @@ export interface FileRouteTypes {
     | '/dashboard'
     | '/earn-more'
     | '/fund-wallet'
+    | '/gsubz/$service'
+    | '/airtime-to-cash'
     | '/help'
     | '/notifications'
     | '/onboarding'
@@ -404,6 +426,8 @@ export interface FileRouteTypes {
     | '/_authenticated/dashboard'
     | '/_authenticated/earn-more'
     | '/_authenticated/fund-wallet'
+    | '/_authenticated/gsubz/$service'
+    | '/_authenticated/airtime-to-cash'
     | '/_authenticated/help'
     | '/_authenticated/notifications'
     | '/_authenticated/onboarding'
@@ -527,6 +551,20 @@ declare module '@tanstack/react-router' {
       path: '/fund-wallet'
       fullPath: '/fund-wallet'
       preLoaderRoute: typeof AuthenticatedFundWalletRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/gsubz/$service': {
+      id: '/_authenticated/gsubz/$service'
+      path: '/gsubz/$service'
+      fullPath: '/gsubz/$service'
+      preLoaderRoute: typeof AuthenticatedGsubzServiceRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/airtime-to-cash': {
+      id: '/_authenticated/airtime-to-cash'
+      path: '/airtime-to-cash'
+      fullPath: '/airtime-to-cash'
+      preLoaderRoute: typeof AuthenticatedAirtimeToCashRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/help': {
@@ -694,6 +732,8 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedDashboardRoute: typeof AuthenticatedDashboardRoute
   AuthenticatedEarnMoreRoute: typeof AuthenticatedEarnMoreRoute
   AuthenticatedFundWalletRoute: typeof AuthenticatedFundWalletRoute
+  AuthenticatedGsubzServiceRoute: typeof AuthenticatedGsubzServiceRoute
+  AuthenticatedAirtimeToCashRoute: typeof AuthenticatedAirtimeToCashRoute
   AuthenticatedHelpRoute: typeof AuthenticatedHelpRoute
   AuthenticatedNotificationsRoute: typeof AuthenticatedNotificationsRoute
   AuthenticatedOnboardingRoute: typeof AuthenticatedOnboardingRoute
@@ -723,6 +763,8 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedDashboardRoute: AuthenticatedDashboardRoute,
   AuthenticatedEarnMoreRoute: AuthenticatedEarnMoreRoute,
   AuthenticatedFundWalletRoute: AuthenticatedFundWalletRoute,
+  AuthenticatedGsubzServiceRoute: AuthenticatedGsubzServiceRoute,
+  AuthenticatedAirtimeToCashRoute: AuthenticatedAirtimeToCashRoute,
   AuthenticatedHelpRoute: AuthenticatedHelpRoute,
   AuthenticatedNotificationsRoute: AuthenticatedNotificationsRoute,
   AuthenticatedOnboardingRoute: AuthenticatedOnboardingRoute,
