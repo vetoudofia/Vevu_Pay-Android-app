@@ -142,6 +142,7 @@ export function PullToRefresh({
   const readyToRelease = pullDistance >= threshold;
   const progress = Math.min(1, pullDistance / threshold);
   const showIndicator = pullDistance > 2 || isRefreshing;
+  const isActivelyTransforming = !isRefreshing && pullDistance > 0;
 
   return (
     <div
@@ -183,13 +184,12 @@ export function PullToRefresh({
       </div>
 
       <div
-        style={{
-          transform:
-            !isRefreshing && pullDistance > 0
-              ? `translateY(${Math.min(pullDistance * 0.25, 16)}px)`
-              : "translateY(0px)",
-        }}
-        className="transition-transform duration-150 ease-out"
+        style={
+          isActivelyTransforming
+            ? { transform: `translateY(${Math.min(pullDistance * 0.25, 16)}px)` }
+            : undefined
+        }
+        className={isActivelyTransforming ? "transition-transform duration-150 ease-out" : undefined}
       >
         {children}
       </div>
