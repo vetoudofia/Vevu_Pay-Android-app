@@ -27,7 +27,14 @@ import { PageHeader } from "@/components/PageHeader";
 import { detectNetworkSlug, detectNetworkName } from "@/lib/network-detector";
 import { SuccessScreen } from "@/components/SuccessScreen";
 import { ErrorPopup } from "@/components/ErrorPopup";
-import { isTransactionBiometricEnabled } from "@/lib/device-biometrics";
+import {
+  buildCanonicalPurchasePayload,
+  createTransactionChallenge,
+  getDeviceId,
+  getTransactionBiometricStatus,
+  hashCanonicalPayload,
+  signTransactionMessage,
+} from "@/lib/device-biometrics";
 
 type CouponInfo = {
   code: string;
@@ -39,14 +46,6 @@ type CouponInfo = {
 };
 
 type ServiceKey = "airtime" | "data" | "tv" | "electricity" | "bet";
-
-type BiometricResult = {
-  device_id: string;
-  challenge_id: string;
-  nonce: string;
-  signature: string;
-  transaction_payload_hash: string;
-};
 
 const MAX_AMOUNTS: Record<ServiceKey, number> = {
   airtime: 50000,
@@ -229,85 +228,6 @@ const createAttemptReference = (serviceKey: string) => {
   return `${serviceKey}_${randomSuffix}`;
 };
 
-// ---------------------------------------------------------------------
-// Biometric helpers — Android bridge
-// ---------------------------------------------------------------------
-function getBiometricBridge(): any {
-  const w = window as any;
-  return w.VevuPayAndroid || w.AndroidBiometric || w.Android || null;
-}
-
-function isBiometricBridgeAvailable(): boolean {
-  const bridge = getBiometricBridge();
-  if (!bridge) return false;
-  return Boolean(
-    bridge.signPurchase ||
-    bridge.requestSignature ||
-    bridge.requestBiometricSignature ||
-    bridge.signBiometric ||
-    bridge.signWithBiometric
-  );
-}
-
-async function requestBiometricSignature(params: {
-  payloadHash: string;
-  reference: string;
-  service: string;
-  amount: number;
-  userId: string;
-  details: Record<string, unknown>;
-}): Promise<BiometricResult | null> {
-  const bridge = getBiometricBridge();
-  if (!bridge) return null;
-
-  const fn =
-    bridge.signPurchase ||
-    bridge.requestSignature ||
-    bridge.requestBiometricSignature ||
-    bridge.signBiometric ||
-    bridge.signWithBiometric;
-  if (typeof fn !== "function") return null;
-
-  try {
-    const raw = await Promise.resolve(
-      fn.call(
-        bridge,
-        JSON.stringify({
-          payloadHash: params.payloadHash,
-          reference: params.reference,
-          service: params.service,
-          amount: params.amount,
-          userId: params.userId,
-          details: params.details,
-        }),
-      ),
-    );
-
-    const result = typeof raw === "string" ? JSON.parse(raw) : raw;
-
-    if (
-      !result ||
-      !result.signature ||
-      !result.device_id ||
-      !result.challenge_id ||
-      !result.nonce
-    ) {
-      return null;
-    }
-
-    return {
-      device_id: result.device_id,
-      challenge_id: result.challenge_id,
-      nonce: result.nonce,
-      signature: result.signature,
-      transaction_payload_hash: params.payloadHash,
-    };
-  } catch (e) {
-    console.warn("[Biometric] request failed:", e);
-    return null;
-  }
-}
-
 function buildAuthDetails(
   service: ServiceKey,
   providerSlug: string,
@@ -367,30 +287,6 @@ function buildAuthDetails(
   }
 
   return {};
-}
-
-async function computePayloadHash(params: {
-  userId: string;
-  service: string;
-  reference: string;
-  grossAmount: number;
-  details: Record<string, unknown>;
-}): Promise<string> {
-  const canonical = JSON.stringify([
-    "VEVUPAY-PURCHASE-AUTH-V1",
-    params.userId,
-    params.service,
-    params.reference,
-    Math.round(params.grossAmount * 100),
-    params.details,
-  ]);
-  const buf = await crypto.subtle.digest(
-    "SHA-256",
-    new TextEncoder().encode(canonical),
-  );
-  return Array.from(new Uint8Array(buf))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
 }
 
 export const Route = createFileRoute("/_authenticated/purchase/$service")({
@@ -502,39 +398,15 @@ function PurchasePage() {
     setBiometricInProgress(false);
 
     (async () => {
-      let enabled = false;
-      try {
-        enabled = await isTransactionBiometricEnabled();
-      } catch (err) {
-        console.warn("[Biometric] isTransactionBiometricEnabled threw:", err);
-        if (!cancelled) {
-          setBiometricReason("Could not read biometric setting.");
-          setBiometricAvailable(false);
-        }
-        return;
-      }
-
-      const bridge = getBiometricBridge();
-      const bridgeReady = isBiometricBridgeAvailable();
-
-      console.info("[Biometric] modal check", {
-        enabled,
-        bridgeReady,
-        hasBridgeObject: Boolean(bridge),
-        bridgeKeys: bridge ? Object.getOwnPropertyNames(bridge) : [],
-      });
-
+      const status = await getTransactionBiometricStatus();
+      console.info("[Biometric] purchase modal status", status);
       if (cancelled) return;
 
-      if (!enabled) {
-        setBiometricReason("Transaction biometrics are off for this session/account.");
+      if (!status.enabled) {
         setBiometricAvailable(false);
-        return;
-      }
-
-      if (!bridgeReady) {
-        setBiometricReason("Android biometric bridge is not attached in this WebView.");
-        setBiometricAvailable(false);
+        setBiometricReason(
+          status.reason ?? "Transaction biometrics are off for this session/account.",
+        );
         return;
       }
 
@@ -1159,15 +1031,16 @@ function PurchasePage() {
     if (submitInFlightRef.current) return;
 
     if (mode === "biometric") {
-      let biometricEnabled = false;
-      try {
-        biometricEnabled = await isTransactionBiometricEnabled();
-      } catch {
-        biometricEnabled = false;
-      }
-      if (!biometricEnabled || !isBiometricBridgeAvailable()) {
+      const status = await getTransactionBiometricStatus();
+      if (!status.enabled) {
         setBiometricAvailable(false);
-        setBiometricError("Purchase biometrics are not enabled for this device. Use your Transaction PIN.");
+        setBiometricReason(
+          status.reason ?? "Purchase biometrics are not enabled for this device.",
+        );
+        setBiometricError(
+          status.reason ??
+            "Purchase biometrics are not enabled for this device. Use your Transaction PIN.",
+        );
         return;
       }
     }
@@ -1249,33 +1122,28 @@ function PurchasePage() {
           amount,
         });
 
-        const payloadHash = await computePayloadHash({
+        const canonical = buildCanonicalPurchasePayload({
           userId: user.id,
           service: key,
           reference,
           grossAmount: subtotal,
           details,
         });
+        const payloadHash = await hashCanonicalPayload(canonical);
 
-        const biometric = await requestBiometricSignature({
-          payloadHash,
+        const challenge = await createTransactionChallenge({
           reference,
-          service: key,
-          amount: subtotal,
-          userId: user.id,
-          details,
+          payloadHash,
         });
 
-        if (!biometric) {
-          setBiometricError("Biometric authentication failed or was cancelled.");
-          return;
-        }
+        const signature = await signTransactionMessage(challenge.signed_message);
+        const deviceId = getDeviceId();
 
-        payload.device_id = biometric.device_id;
-        payload.challenge_id = biometric.challenge_id;
-        payload.nonce = biometric.nonce;
-        payload.signature = biometric.signature;
-        payload.transaction_payload_hash = biometric.transaction_payload_hash;
+        payload.device_id = deviceId;
+        payload.challenge_id = challenge.challenge_id;
+        payload.nonce = challenge.nonce;
+        payload.signature = signature;
+        payload.transaction_payload_hash = payloadHash;
       }
 
       const resData = await callEdgeFunction<any>("purchase", payload);
