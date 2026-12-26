@@ -10,10 +10,13 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as AuthenticatedRouteRouteImport } from './routes/_authenticated/route'
+import { Route as AboutRouteImport } from './routes/about'
 import { Route as AuthRouteImport } from './routes/auth'
 import { Route as AuthCallbackRouteImport } from './routes/auth-callback'
+import { Route as FreezeAccountRouteImport } from './routes/freeze-account'
 import { Route as PrivacyPolicyRouteImport } from './routes/privacy-policy'
 import { Route as TermsRouteImport } from './routes/terms'
+import { Route as TicketsRouteImport } from './routes/tickets'
 import { Route as AuthenticatedIndexRouteImport } from './routes/_authenticated/index'
 import { Route as AuthenticatedAllServicesRouteImport } from './routes/_authenticated/all-services'
 import { Route as AuthenticatedCapsulesRouteImport } from './routes/_authenticated/capsules'
@@ -22,21 +25,29 @@ import { Route as AuthenticatedCreateCapsuleRouteImport } from './routes/_authen
 import { Route as AuthenticatedDashboardRouteImport } from './routes/_authenticated/dashboard'
 import { Route as AuthenticatedEarnMoreRouteImport } from './routes/_authenticated/earn-more'
 import { Route as AuthenticatedFundWalletRouteImport } from './routes/_authenticated/fund-wallet'
-import { Route as AuthenticatedGsubzServiceRouteImport } from './routes/_authenticated/gsubz.$service'
-import { Route as AuthenticatedAirtimeToCashRouteImport } from './routes/_authenticated/airtime-to-cash'
 import { Route as AuthenticatedHelpRouteImport } from './routes/_authenticated/help'
+import { Route as AuthenticatedMyTicketsRouteImport } from './routes/_authenticated/my-tickets'
 import { Route as AuthenticatedNotificationsRouteImport } from './routes/_authenticated/notifications'
 import { Route as AuthenticatedOnboardingRouteImport } from './routes/_authenticated/onboarding'
+import { Route as AuthenticatedOrganiserRouteImport } from './routes/_authenticated/organiser'
 import { Route as AuthenticatedPinRouteImport } from './routes/_authenticated/pin'
 import { Route as AuthenticatedPrivacyRouteImport } from './routes/_authenticated/privacy'
 import { Route as AuthenticatedProfileRouteImport } from './routes/_authenticated/profile'
+import { Route as AuthenticatedPromotersRouteImport } from './routes/_authenticated/promoters'
 import { Route as AuthenticatedReferralsRouteImport } from './routes/_authenticated/referrals'
 import { Route as AuthenticatedReminderRouteImport } from './routes/_authenticated/reminder'
 import { Route as AuthenticatedSecurityRouteImport } from './routes/_authenticated/security'
 import { Route as AuthenticatedSettingsRouteImport } from './routes/_authenticated/settings'
+import { Route as AuthenticatedSpendingInsightsRouteImport } from './routes/_authenticated/spending-insights'
 import { Route as AuthenticatedTransactionsRouteImport } from './routes/_authenticated/transactions'
+import { Route as AuthenticatedTransferRouteImport } from './routes/_authenticated/transfer'
+import { Route as AuthenticatedVerifyTicketsRouteImport } from './routes/_authenticated/verify-tickets'
+import { Route as EventSlugRouteImport } from './routes/event.$slug'
 import { Route as AuthenticatedCapsuleIdRouteImport } from './routes/_authenticated/capsule.$id'
+import { Route as AuthenticatedGsubzServiceRouteImport } from './routes/_authenticated/gsubz.$service'
 import { Route as AuthenticatedLegalSlugRouteImport } from './routes/_authenticated/legal.$slug'
+import { Route as AuthenticatedOrganiserIndexRouteImport } from './routes/_authenticated/organiser/index'
+import { Route as AuthenticatedOrganiserApplyRouteImport } from './routes/_authenticated/organiser/apply'
 import { Route as AuthenticatedPurchaseServiceRouteImport } from './routes/_authenticated/purchase.$service'
 import { Route as AuthenticatedReferralsAllRouteImport } from './routes/_authenticated/referrals.all'
 import { Route as AuthenticatedSavingsIndexRouteImport } from './routes/_authenticated/savings/index'
@@ -49,6 +60,11 @@ const AuthenticatedRouteRoute = AuthenticatedRouteRouteImport.update({
   id: '/_authenticated',
   getParentRoute: () => rootRouteImport,
 } as any)
+const AboutRoute = AboutRouteImport.update({
+  id: '/about',
+  path: '/about',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthRoute = AuthRouteImport.update({
   id: '/auth',
   path: '/auth',
@@ -59,6 +75,11 @@ const AuthCallbackRoute = AuthCallbackRouteImport.update({
   path: '/auth-callback',
   getParentRoute: () => rootRouteImport,
 } as any)
+const FreezeAccountRoute = FreezeAccountRouteImport.update({
+  id: '/freeze-account',
+  path: '/freeze-account',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const PrivacyPolicyRoute = PrivacyPolicyRouteImport.update({
   id: '/privacy-policy',
   path: '/privacy-policy',
@@ -67,6 +88,11 @@ const PrivacyPolicyRoute = PrivacyPolicyRouteImport.update({
 const TermsRoute = TermsRouteImport.update({
   id: '/terms',
   path: '/terms',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TicketsRoute = TicketsRouteImport.update({
+  id: '/tickets',
+  path: '/tickets',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AuthenticatedIndexRoute = AuthenticatedIndexRouteImport.update({
@@ -111,19 +137,14 @@ const AuthenticatedFundWalletRoute = AuthenticatedFundWalletRouteImport.update({
   path: '/fund-wallet',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
-const AuthenticatedGsubzServiceRoute = AuthenticatedGsubzServiceRouteImport.update({
-  id: '/gsubz/$service',
-  path: '/gsubz/$service',
-  getParentRoute: () => AuthenticatedRouteRoute,
-} as any)
-const AuthenticatedAirtimeToCashRoute = AuthenticatedAirtimeToCashRouteImport.update({
-  id: '/airtime-to-cash',
-  path: '/airtime-to-cash',
-  getParentRoute: () => AuthenticatedRouteRoute,
-} as any)
 const AuthenticatedHelpRoute = AuthenticatedHelpRouteImport.update({
   id: '/help',
   path: '/help',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedMyTicketsRoute = AuthenticatedMyTicketsRouteImport.update({
+  id: '/my-tickets',
+  path: '/my-tickets',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedNotificationsRoute =
@@ -135,6 +156,11 @@ const AuthenticatedNotificationsRoute =
 const AuthenticatedOnboardingRoute = AuthenticatedOnboardingRouteImport.update({
   id: '/onboarding',
   path: '/onboarding',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedOrganiserRoute = AuthenticatedOrganiserRouteImport.update({
+  id: '/organiser',
+  path: '/organiser',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedPinRoute = AuthenticatedPinRouteImport.update({
@@ -150,6 +176,11 @@ const AuthenticatedPrivacyRoute = AuthenticatedPrivacyRouteImport.update({
 const AuthenticatedProfileRoute = AuthenticatedProfileRouteImport.update({
   id: '/profile',
   path: '/profile',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedPromotersRoute = AuthenticatedPromotersRouteImport.update({
+  id: '/promoters',
+  path: '/promoters',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
 const AuthenticatedReferralsRoute = AuthenticatedReferralsRouteImport.update({
@@ -172,22 +203,62 @@ const AuthenticatedSettingsRoute = AuthenticatedSettingsRouteImport.update({
   path: '/settings',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedSpendingInsightsRoute =
+  AuthenticatedSpendingInsightsRouteImport.update({
+    id: '/spending-insights',
+    path: '/spending-insights',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedTransactionsRoute =
   AuthenticatedTransactionsRouteImport.update({
     id: '/transactions',
     path: '/transactions',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
+const AuthenticatedTransferRoute = AuthenticatedTransferRouteImport.update({
+  id: '/transfer',
+  path: '/transfer',
+  getParentRoute: () => AuthenticatedRouteRoute,
+} as any)
+const AuthenticatedVerifyTicketsRoute =
+  AuthenticatedVerifyTicketsRouteImport.update({
+    id: '/verify-tickets',
+    path: '/verify-tickets',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const EventSlugRoute = EventSlugRouteImport.update({
+  id: '/event/$slug',
+  path: '/event/$slug',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthenticatedCapsuleIdRoute = AuthenticatedCapsuleIdRouteImport.update({
   id: '/capsule/$id',
   path: '/capsule/$id',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedGsubzServiceRoute =
+  AuthenticatedGsubzServiceRouteImport.update({
+    id: '/gsubz/$service',
+    path: '/gsubz/$service',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
 const AuthenticatedLegalSlugRoute = AuthenticatedLegalSlugRouteImport.update({
   id: '/legal/$slug',
   path: '/legal/$slug',
   getParentRoute: () => AuthenticatedRouteRoute,
 } as any)
+const AuthenticatedOrganiserIndexRoute =
+  AuthenticatedOrganiserIndexRouteImport.update({
+    id: '/',
+    path: '/',
+    getParentRoute: () => AuthenticatedOrganiserRoute,
+  } as any)
+const AuthenticatedOrganiserApplyRoute =
+  AuthenticatedOrganiserApplyRouteImport.update({
+    id: '/apply',
+    path: '/apply',
+    getParentRoute: () => AuthenticatedOrganiserRoute,
+  } as any)
 const AuthenticatedPurchaseServiceRoute =
   AuthenticatedPurchaseServiceRouteImport.update({
     id: '/purchase/$service',
@@ -231,10 +302,13 @@ const ApiPublicPaystackWebhookRoute =
 
 export interface FileRoutesByFullPath {
   '/': typeof AuthenticatedIndexRoute
+  '/about': typeof AboutRoute
   '/auth': typeof AuthRoute
   '/auth-callback': typeof AuthCallbackRoute
+  '/freeze-account': typeof FreezeAccountRoute
   '/privacy-policy': typeof PrivacyPolicyRoute
   '/terms': typeof TermsRoute
+  '/tickets': typeof TicketsRoute
   '/all-services': typeof AuthenticatedAllServicesRoute
   '/capsules': typeof AuthenticatedCapsulesRoute
   '/coupons': typeof AuthenticatedCouponsRoute
@@ -242,34 +316,45 @@ export interface FileRoutesByFullPath {
   '/dashboard': typeof AuthenticatedDashboardRoute
   '/earn-more': typeof AuthenticatedEarnMoreRoute
   '/fund-wallet': typeof AuthenticatedFundWalletRoute
-  '/gsubz/$service': typeof AuthenticatedGsubzServiceRoute
-  '/airtime-to-cash': typeof AuthenticatedAirtimeToCashRoute
   '/help': typeof AuthenticatedHelpRoute
+  '/my-tickets': typeof AuthenticatedMyTicketsRoute
   '/notifications': typeof AuthenticatedNotificationsRoute
   '/onboarding': typeof AuthenticatedOnboardingRoute
+  '/organiser': typeof AuthenticatedOrganiserRouteWithChildren
   '/pin': typeof AuthenticatedPinRoute
   '/privacy': typeof AuthenticatedPrivacyRoute
   '/profile': typeof AuthenticatedProfileRoute
+  '/promoters': typeof AuthenticatedPromotersRoute
   '/referrals': typeof AuthenticatedReferralsRouteWithChildren
   '/reminder': typeof AuthenticatedReminderRoute
   '/security': typeof AuthenticatedSecurityRoute
   '/settings': typeof AuthenticatedSettingsRoute
+  '/spending-insights': typeof AuthenticatedSpendingInsightsRoute
   '/transactions': typeof AuthenticatedTransactionsRoute
+  '/transfer': typeof AuthenticatedTransferRoute
+  '/verify-tickets': typeof AuthenticatedVerifyTicketsRoute
+  '/event/$slug': typeof EventSlugRoute
   '/capsule/$id': typeof AuthenticatedCapsuleIdRoute
+  '/gsubz/$service': typeof AuthenticatedGsubzServiceRoute
   '/legal/$slug': typeof AuthenticatedLegalSlugRoute
+  '/organiser/apply': typeof AuthenticatedOrganiserApplyRoute
   '/purchase/$service': typeof AuthenticatedPurchaseServiceRoute
   '/referrals/all': typeof AuthenticatedReferralsAllRoute
   '/savings/$id': typeof AuthenticatedSavingsIdRoute
   '/savings/history': typeof AuthenticatedSavingsHistoryRoute
   '/savings/new': typeof AuthenticatedSavingsNewRoute
   '/api/public/paystack-webhook': typeof ApiPublicPaystackWebhookRoute
+  '/organiser/': typeof AuthenticatedOrganiserIndexRoute
   '/savings/': typeof AuthenticatedSavingsIndexRoute
 }
 export interface FileRoutesByTo {
+  '/about': typeof AboutRoute
   '/auth': typeof AuthRoute
   '/auth-callback': typeof AuthCallbackRoute
+  '/freeze-account': typeof FreezeAccountRoute
   '/privacy-policy': typeof PrivacyPolicyRoute
   '/terms': typeof TermsRoute
+  '/tickets': typeof TicketsRoute
   '/all-services': typeof AuthenticatedAllServicesRoute
   '/capsules': typeof AuthenticatedCapsulesRoute
   '/coupons': typeof AuthenticatedCouponsRoute
@@ -277,37 +362,47 @@ export interface FileRoutesByTo {
   '/dashboard': typeof AuthenticatedDashboardRoute
   '/earn-more': typeof AuthenticatedEarnMoreRoute
   '/fund-wallet': typeof AuthenticatedFundWalletRoute
-  '/gsubz/$service': typeof AuthenticatedGsubzServiceRoute
-  '/airtime-to-cash': typeof AuthenticatedAirtimeToCashRoute
   '/help': typeof AuthenticatedHelpRoute
+  '/my-tickets': typeof AuthenticatedMyTicketsRoute
   '/notifications': typeof AuthenticatedNotificationsRoute
   '/onboarding': typeof AuthenticatedOnboardingRoute
   '/pin': typeof AuthenticatedPinRoute
   '/privacy': typeof AuthenticatedPrivacyRoute
   '/profile': typeof AuthenticatedProfileRoute
+  '/promoters': typeof AuthenticatedPromotersRoute
   '/referrals': typeof AuthenticatedReferralsRouteWithChildren
   '/reminder': typeof AuthenticatedReminderRoute
   '/security': typeof AuthenticatedSecurityRoute
   '/settings': typeof AuthenticatedSettingsRoute
+  '/spending-insights': typeof AuthenticatedSpendingInsightsRoute
   '/transactions': typeof AuthenticatedTransactionsRoute
+  '/transfer': typeof AuthenticatedTransferRoute
+  '/verify-tickets': typeof AuthenticatedVerifyTicketsRoute
+  '/event/$slug': typeof EventSlugRoute
   '/': typeof AuthenticatedIndexRoute
   '/capsule/$id': typeof AuthenticatedCapsuleIdRoute
+  '/gsubz/$service': typeof AuthenticatedGsubzServiceRoute
   '/legal/$slug': typeof AuthenticatedLegalSlugRoute
+  '/organiser/apply': typeof AuthenticatedOrganiserApplyRoute
   '/purchase/$service': typeof AuthenticatedPurchaseServiceRoute
   '/referrals/all': typeof AuthenticatedReferralsAllRoute
   '/savings/$id': typeof AuthenticatedSavingsIdRoute
   '/savings/history': typeof AuthenticatedSavingsHistoryRoute
   '/savings/new': typeof AuthenticatedSavingsNewRoute
   '/api/public/paystack-webhook': typeof ApiPublicPaystackWebhookRoute
+  '/organiser': typeof AuthenticatedOrganiserIndexRoute
   '/savings': typeof AuthenticatedSavingsIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/_authenticated': typeof AuthenticatedRouteRouteWithChildren
+  '/about': typeof AboutRoute
   '/auth': typeof AuthRoute
   '/auth-callback': typeof AuthCallbackRoute
+  '/freeze-account': typeof FreezeAccountRoute
   '/privacy-policy': typeof PrivacyPolicyRoute
   '/terms': typeof TermsRoute
+  '/tickets': typeof TicketsRoute
   '/_authenticated/all-services': typeof AuthenticatedAllServicesRoute
   '/_authenticated/capsules': typeof AuthenticatedCapsulesRoute
   '/_authenticated/coupons': typeof AuthenticatedCouponsRoute
@@ -315,38 +410,49 @@ export interface FileRoutesById {
   '/_authenticated/dashboard': typeof AuthenticatedDashboardRoute
   '/_authenticated/earn-more': typeof AuthenticatedEarnMoreRoute
   '/_authenticated/fund-wallet': typeof AuthenticatedFundWalletRoute
-  '/_authenticated/gsubz/$service': typeof AuthenticatedGsubzServiceRoute
-  '/_authenticated/airtime-to-cash': typeof AuthenticatedAirtimeToCashRoute
   '/_authenticated/help': typeof AuthenticatedHelpRoute
+  '/_authenticated/my-tickets': typeof AuthenticatedMyTicketsRoute
   '/_authenticated/notifications': typeof AuthenticatedNotificationsRoute
   '/_authenticated/onboarding': typeof AuthenticatedOnboardingRoute
+  '/_authenticated/organiser': typeof AuthenticatedOrganiserRouteWithChildren
   '/_authenticated/pin': typeof AuthenticatedPinRoute
   '/_authenticated/privacy': typeof AuthenticatedPrivacyRoute
   '/_authenticated/profile': typeof AuthenticatedProfileRoute
+  '/_authenticated/promoters': typeof AuthenticatedPromotersRoute
   '/_authenticated/referrals': typeof AuthenticatedReferralsRouteWithChildren
   '/_authenticated/reminder': typeof AuthenticatedReminderRoute
   '/_authenticated/security': typeof AuthenticatedSecurityRoute
   '/_authenticated/settings': typeof AuthenticatedSettingsRoute
+  '/_authenticated/spending-insights': typeof AuthenticatedSpendingInsightsRoute
   '/_authenticated/transactions': typeof AuthenticatedTransactionsRoute
+  '/_authenticated/transfer': typeof AuthenticatedTransferRoute
+  '/_authenticated/verify-tickets': typeof AuthenticatedVerifyTicketsRoute
+  '/event/$slug': typeof EventSlugRoute
   '/_authenticated/': typeof AuthenticatedIndexRoute
   '/_authenticated/capsule/$id': typeof AuthenticatedCapsuleIdRoute
+  '/_authenticated/gsubz/$service': typeof AuthenticatedGsubzServiceRoute
   '/_authenticated/legal/$slug': typeof AuthenticatedLegalSlugRoute
+  '/_authenticated/organiser/apply': typeof AuthenticatedOrganiserApplyRoute
   '/_authenticated/purchase/$service': typeof AuthenticatedPurchaseServiceRoute
   '/_authenticated/referrals/all': typeof AuthenticatedReferralsAllRoute
   '/_authenticated/savings/$id': typeof AuthenticatedSavingsIdRoute
   '/_authenticated/savings/history': typeof AuthenticatedSavingsHistoryRoute
   '/_authenticated/savings/new': typeof AuthenticatedSavingsNewRoute
   '/api/public/paystack-webhook': typeof ApiPublicPaystackWebhookRoute
+  '/_authenticated/organiser/': typeof AuthenticatedOrganiserIndexRoute
   '/_authenticated/savings/': typeof AuthenticatedSavingsIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/about'
     | '/auth'
     | '/auth-callback'
+    | '/freeze-account'
     | '/privacy-policy'
     | '/terms'
+    | '/tickets'
     | '/all-services'
     | '/capsules'
     | '/coupons'
@@ -354,34 +460,45 @@ export interface FileRouteTypes {
     | '/dashboard'
     | '/earn-more'
     | '/fund-wallet'
-    | '/gsubz/$service'
-    | '/airtime-to-cash'
     | '/help'
+    | '/my-tickets'
     | '/notifications'
     | '/onboarding'
+    | '/organiser'
     | '/pin'
     | '/privacy'
     | '/profile'
+    | '/promoters'
     | '/referrals'
     | '/reminder'
     | '/security'
     | '/settings'
+    | '/spending-insights'
     | '/transactions'
+    | '/transfer'
+    | '/verify-tickets'
+    | '/event/$slug'
     | '/capsule/$id'
+    | '/gsubz/$service'
     | '/legal/$slug'
+    | '/organiser/apply'
     | '/purchase/$service'
     | '/referrals/all'
     | '/savings/$id'
     | '/savings/history'
     | '/savings/new'
     | '/api/public/paystack-webhook'
+    | '/organiser/'
     | '/savings/'
   fileRoutesByTo: FileRoutesByTo
   to:
+    | '/about'
     | '/auth'
     | '/auth-callback'
+    | '/freeze-account'
     | '/privacy-policy'
     | '/terms'
+    | '/tickets'
     | '/all-services'
     | '/capsules'
     | '/coupons'
@@ -389,36 +506,46 @@ export interface FileRouteTypes {
     | '/dashboard'
     | '/earn-more'
     | '/fund-wallet'
-    | '/gsubz/$service'
-    | '/airtime-to-cash'
     | '/help'
+    | '/my-tickets'
     | '/notifications'
     | '/onboarding'
     | '/pin'
     | '/privacy'
     | '/profile'
+    | '/promoters'
     | '/referrals'
     | '/reminder'
     | '/security'
     | '/settings'
+    | '/spending-insights'
     | '/transactions'
+    | '/transfer'
+    | '/verify-tickets'
+    | '/event/$slug'
     | '/'
     | '/capsule/$id'
+    | '/gsubz/$service'
     | '/legal/$slug'
+    | '/organiser/apply'
     | '/purchase/$service'
     | '/referrals/all'
     | '/savings/$id'
     | '/savings/history'
     | '/savings/new'
     | '/api/public/paystack-webhook'
+    | '/organiser'
     | '/savings'
   id:
     | '__root__'
     | '/_authenticated'
+    | '/about'
     | '/auth'
     | '/auth-callback'
+    | '/freeze-account'
     | '/privacy-policy'
     | '/terms'
+    | '/tickets'
     | '/_authenticated/all-services'
     | '/_authenticated/capsules'
     | '/_authenticated/coupons'
@@ -426,37 +553,49 @@ export interface FileRouteTypes {
     | '/_authenticated/dashboard'
     | '/_authenticated/earn-more'
     | '/_authenticated/fund-wallet'
-    | '/_authenticated/gsubz/$service'
-    | '/_authenticated/airtime-to-cash'
     | '/_authenticated/help'
+    | '/_authenticated/my-tickets'
     | '/_authenticated/notifications'
     | '/_authenticated/onboarding'
+    | '/_authenticated/organiser'
     | '/_authenticated/pin'
     | '/_authenticated/privacy'
     | '/_authenticated/profile'
+    | '/_authenticated/promoters'
     | '/_authenticated/referrals'
     | '/_authenticated/reminder'
     | '/_authenticated/security'
     | '/_authenticated/settings'
+    | '/_authenticated/spending-insights'
     | '/_authenticated/transactions'
+    | '/_authenticated/transfer'
+    | '/_authenticated/verify-tickets'
+    | '/event/$slug'
     | '/_authenticated/'
     | '/_authenticated/capsule/$id'
+    | '/_authenticated/gsubz/$service'
     | '/_authenticated/legal/$slug'
+    | '/_authenticated/organiser/apply'
     | '/_authenticated/purchase/$service'
     | '/_authenticated/referrals/all'
     | '/_authenticated/savings/$id'
     | '/_authenticated/savings/history'
     | '/_authenticated/savings/new'
     | '/api/public/paystack-webhook'
+    | '/_authenticated/organiser/'
     | '/_authenticated/savings/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   AuthenticatedRouteRoute: typeof AuthenticatedRouteRouteWithChildren
+  AboutRoute: typeof AboutRoute
   AuthRoute: typeof AuthRoute
   AuthCallbackRoute: typeof AuthCallbackRoute
+  FreezeAccountRoute: typeof FreezeAccountRoute
   PrivacyPolicyRoute: typeof PrivacyPolicyRoute
   TermsRoute: typeof TermsRoute
+  TicketsRoute: typeof TicketsRoute
+  EventSlugRoute: typeof EventSlugRoute
   ApiPublicPaystackWebhookRoute: typeof ApiPublicPaystackWebhookRoute
 }
 
@@ -467,6 +606,13 @@ declare module '@tanstack/react-router' {
       path: ''
       fullPath: '/'
       preLoaderRoute: typeof AuthenticatedRouteRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/about': {
+      id: '/about'
+      path: '/about'
+      fullPath: '/about'
+      preLoaderRoute: typeof AboutRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/auth': {
@@ -483,6 +629,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthCallbackRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/freeze-account': {
+      id: '/freeze-account'
+      path: '/freeze-account'
+      fullPath: '/freeze-account'
+      preLoaderRoute: typeof FreezeAccountRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/privacy-policy': {
       id: '/privacy-policy'
       path: '/privacy-policy'
@@ -495,6 +648,13 @@ declare module '@tanstack/react-router' {
       path: '/terms'
       fullPath: '/terms'
       preLoaderRoute: typeof TermsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/tickets': {
+      id: '/tickets'
+      path: '/tickets'
+      fullPath: '/tickets'
+      preLoaderRoute: typeof TicketsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/_authenticated/': {
@@ -553,25 +713,18 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedFundWalletRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/gsubz/$service': {
-      id: '/_authenticated/gsubz/$service'
-      path: '/gsubz/$service'
-      fullPath: '/gsubz/$service'
-      preLoaderRoute: typeof AuthenticatedGsubzServiceRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
-    '/_authenticated/airtime-to-cash': {
-      id: '/_authenticated/airtime-to-cash'
-      path: '/airtime-to-cash'
-      fullPath: '/airtime-to-cash'
-      preLoaderRoute: typeof AuthenticatedAirtimeToCashRouteImport
-      parentRoute: typeof AuthenticatedRouteRoute
-    }
     '/_authenticated/help': {
       id: '/_authenticated/help'
       path: '/help'
       fullPath: '/help'
       preLoaderRoute: typeof AuthenticatedHelpRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/my-tickets': {
+      id: '/_authenticated/my-tickets'
+      path: '/my-tickets'
+      fullPath: '/my-tickets'
+      preLoaderRoute: typeof AuthenticatedMyTicketsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/notifications': {
@@ -586,6 +739,13 @@ declare module '@tanstack/react-router' {
       path: '/onboarding'
       fullPath: '/onboarding'
       preLoaderRoute: typeof AuthenticatedOnboardingRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/organiser': {
+      id: '/_authenticated/organiser'
+      path: '/organiser'
+      fullPath: '/organiser'
+      preLoaderRoute: typeof AuthenticatedOrganiserRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/pin': {
@@ -607,6 +767,13 @@ declare module '@tanstack/react-router' {
       path: '/profile'
       fullPath: '/profile'
       preLoaderRoute: typeof AuthenticatedProfileRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/promoters': {
+      id: '/_authenticated/promoters'
+      path: '/promoters'
+      fullPath: '/promoters'
+      preLoaderRoute: typeof AuthenticatedPromotersRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/referrals': {
@@ -637,12 +804,40 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedSettingsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/spending-insights': {
+      id: '/_authenticated/spending-insights'
+      path: '/spending-insights'
+      fullPath: '/spending-insights'
+      preLoaderRoute: typeof AuthenticatedSpendingInsightsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/transactions': {
       id: '/_authenticated/transactions'
       path: '/transactions'
       fullPath: '/transactions'
       preLoaderRoute: typeof AuthenticatedTransactionsRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/transfer': {
+      id: '/_authenticated/transfer'
+      path: '/transfer'
+      fullPath: '/transfer'
+      preLoaderRoute: typeof AuthenticatedTransferRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/verify-tickets': {
+      id: '/_authenticated/verify-tickets'
+      path: '/verify-tickets'
+      fullPath: '/verify-tickets'
+      preLoaderRoute: typeof AuthenticatedVerifyTicketsRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/event/$slug': {
+      id: '/event/$slug'
+      path: '/event/$slug'
+      fullPath: '/event/$slug'
+      preLoaderRoute: typeof EventSlugRouteImport
+      parentRoute: typeof rootRouteImport
     }
     '/_authenticated/capsule/$id': {
       id: '/_authenticated/capsule/$id'
@@ -651,12 +846,33 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedCapsuleIdRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
+    '/_authenticated/gsubz/$service': {
+      id: '/_authenticated/gsubz/$service'
+      path: '/gsubz/$service'
+      fullPath: '/gsubz/$service'
+      preLoaderRoute: typeof AuthenticatedGsubzServiceRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
     '/_authenticated/legal/$slug': {
       id: '/_authenticated/legal/$slug'
       path: '/legal/$slug'
       fullPath: '/legal/$slug'
       preLoaderRoute: typeof AuthenticatedLegalSlugRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/organiser/': {
+      id: '/_authenticated/organiser/'
+      path: '/'
+      fullPath: '/organiser/'
+      preLoaderRoute: typeof AuthenticatedOrganiserIndexRouteImport
+      parentRoute: typeof AuthenticatedOrganiserRoute
+    }
+    '/_authenticated/organiser/apply': {
+      id: '/_authenticated/organiser/apply'
+      path: '/apply'
+      fullPath: '/organiser/apply'
+      preLoaderRoute: typeof AuthenticatedOrganiserApplyRouteImport
+      parentRoute: typeof AuthenticatedOrganiserRoute
     }
     '/_authenticated/purchase/$service': {
       id: '/_authenticated/purchase/$service'
@@ -710,6 +926,22 @@ declare module '@tanstack/react-router' {
   }
 }
 
+interface AuthenticatedOrganiserRouteChildren {
+  AuthenticatedOrganiserApplyRoute: typeof AuthenticatedOrganiserApplyRoute
+  AuthenticatedOrganiserIndexRoute: typeof AuthenticatedOrganiserIndexRoute
+}
+
+const AuthenticatedOrganiserRouteChildren: AuthenticatedOrganiserRouteChildren =
+  {
+    AuthenticatedOrganiserApplyRoute: AuthenticatedOrganiserApplyRoute,
+    AuthenticatedOrganiserIndexRoute: AuthenticatedOrganiserIndexRoute,
+  }
+
+const AuthenticatedOrganiserRouteWithChildren =
+  AuthenticatedOrganiserRoute._addFileChildren(
+    AuthenticatedOrganiserRouteChildren,
+  )
+
 interface AuthenticatedReferralsRouteChildren {
   AuthenticatedReferralsAllRoute: typeof AuthenticatedReferralsAllRoute
 }
@@ -732,21 +964,26 @@ interface AuthenticatedRouteRouteChildren {
   AuthenticatedDashboardRoute: typeof AuthenticatedDashboardRoute
   AuthenticatedEarnMoreRoute: typeof AuthenticatedEarnMoreRoute
   AuthenticatedFundWalletRoute: typeof AuthenticatedFundWalletRoute
-  AuthenticatedGsubzServiceRoute: typeof AuthenticatedGsubzServiceRoute
-  AuthenticatedAirtimeToCashRoute: typeof AuthenticatedAirtimeToCashRoute
   AuthenticatedHelpRoute: typeof AuthenticatedHelpRoute
+  AuthenticatedMyTicketsRoute: typeof AuthenticatedMyTicketsRoute
   AuthenticatedNotificationsRoute: typeof AuthenticatedNotificationsRoute
   AuthenticatedOnboardingRoute: typeof AuthenticatedOnboardingRoute
+  AuthenticatedOrganiserRoute: typeof AuthenticatedOrganiserRouteWithChildren
   AuthenticatedPinRoute: typeof AuthenticatedPinRoute
   AuthenticatedPrivacyRoute: typeof AuthenticatedPrivacyRoute
   AuthenticatedProfileRoute: typeof AuthenticatedProfileRoute
+  AuthenticatedPromotersRoute: typeof AuthenticatedPromotersRoute
   AuthenticatedReferralsRoute: typeof AuthenticatedReferralsRouteWithChildren
   AuthenticatedReminderRoute: typeof AuthenticatedReminderRoute
   AuthenticatedSecurityRoute: typeof AuthenticatedSecurityRoute
   AuthenticatedSettingsRoute: typeof AuthenticatedSettingsRoute
+  AuthenticatedSpendingInsightsRoute: typeof AuthenticatedSpendingInsightsRoute
   AuthenticatedTransactionsRoute: typeof AuthenticatedTransactionsRoute
+  AuthenticatedTransferRoute: typeof AuthenticatedTransferRoute
+  AuthenticatedVerifyTicketsRoute: typeof AuthenticatedVerifyTicketsRoute
   AuthenticatedIndexRoute: typeof AuthenticatedIndexRoute
   AuthenticatedCapsuleIdRoute: typeof AuthenticatedCapsuleIdRoute
+  AuthenticatedGsubzServiceRoute: typeof AuthenticatedGsubzServiceRoute
   AuthenticatedLegalSlugRoute: typeof AuthenticatedLegalSlugRoute
   AuthenticatedPurchaseServiceRoute: typeof AuthenticatedPurchaseServiceRoute
   AuthenticatedSavingsIdRoute: typeof AuthenticatedSavingsIdRoute
@@ -763,21 +1000,26 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedDashboardRoute: AuthenticatedDashboardRoute,
   AuthenticatedEarnMoreRoute: AuthenticatedEarnMoreRoute,
   AuthenticatedFundWalletRoute: AuthenticatedFundWalletRoute,
-  AuthenticatedGsubzServiceRoute: AuthenticatedGsubzServiceRoute,
-  AuthenticatedAirtimeToCashRoute: AuthenticatedAirtimeToCashRoute,
   AuthenticatedHelpRoute: AuthenticatedHelpRoute,
+  AuthenticatedMyTicketsRoute: AuthenticatedMyTicketsRoute,
   AuthenticatedNotificationsRoute: AuthenticatedNotificationsRoute,
   AuthenticatedOnboardingRoute: AuthenticatedOnboardingRoute,
+  AuthenticatedOrganiserRoute: AuthenticatedOrganiserRouteWithChildren,
   AuthenticatedPinRoute: AuthenticatedPinRoute,
   AuthenticatedPrivacyRoute: AuthenticatedPrivacyRoute,
   AuthenticatedProfileRoute: AuthenticatedProfileRoute,
+  AuthenticatedPromotersRoute: AuthenticatedPromotersRoute,
   AuthenticatedReferralsRoute: AuthenticatedReferralsRouteWithChildren,
   AuthenticatedReminderRoute: AuthenticatedReminderRoute,
   AuthenticatedSecurityRoute: AuthenticatedSecurityRoute,
   AuthenticatedSettingsRoute: AuthenticatedSettingsRoute,
+  AuthenticatedSpendingInsightsRoute: AuthenticatedSpendingInsightsRoute,
   AuthenticatedTransactionsRoute: AuthenticatedTransactionsRoute,
+  AuthenticatedTransferRoute: AuthenticatedTransferRoute,
+  AuthenticatedVerifyTicketsRoute: AuthenticatedVerifyTicketsRoute,
   AuthenticatedIndexRoute: AuthenticatedIndexRoute,
   AuthenticatedCapsuleIdRoute: AuthenticatedCapsuleIdRoute,
+  AuthenticatedGsubzServiceRoute: AuthenticatedGsubzServiceRoute,
   AuthenticatedLegalSlugRoute: AuthenticatedLegalSlugRoute,
   AuthenticatedPurchaseServiceRoute: AuthenticatedPurchaseServiceRoute,
   AuthenticatedSavingsIdRoute: AuthenticatedSavingsIdRoute,
@@ -791,22 +1033,16 @@ const AuthenticatedRouteRouteWithChildren =
 
 const rootRouteChildren: RootRouteChildren = {
   AuthenticatedRouteRoute: AuthenticatedRouteRouteWithChildren,
+  AboutRoute: AboutRoute,
   AuthRoute: AuthRoute,
   AuthCallbackRoute: AuthCallbackRoute,
+  FreezeAccountRoute: FreezeAccountRoute,
   PrivacyPolicyRoute: PrivacyPolicyRoute,
   TermsRoute: TermsRoute,
+  TicketsRoute: TicketsRoute,
+  EventSlugRoute: EventSlugRoute,
   ApiPublicPaystackWebhookRoute: ApiPublicPaystackWebhookRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)
   ._addFileTypes<FileRouteTypes>()
-
-import type { getRouter } from './router.tsx'
-import type { startInstance } from './start.ts'
-declare module '@tanstack/react-start' {
-  interface Register {
-    ssr: true
-    router: Awaited<ReturnType<typeof getRouter>>
-    config: Awaited<ReturnType<typeof startInstance.getOptions>>
-  }
-}

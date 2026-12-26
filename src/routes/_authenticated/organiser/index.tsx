@@ -104,19 +104,19 @@ function OrganiserDashboardPage() {
   // deno-lint-ignore no-explicit-any
   const [organiser, setOrganiser] = useState<any>(null);
   const [events, setEvents] = useState<EventRow[]>([]);
-  const [eventTitleMap, setEventTitleMap] = useState>(
+  const [eventTitleMap, setEventTitleMap] = useState(
     () => new Map(),
   );
-  const [qtyByOrderId, setQtyByOrderId] = useState>(
+  const [qtyByOrderId, setQtyByOrderId] = useState(
     () => new Map(),
   );
-  const [qtyByOrderRef, setQtyByOrderRef] = useState>(
+  const [qtyByOrderRef, setQtyByOrderRef] = useState(
     () => new Map(),
   );
-  const [tierByOrderId, setTierByOrderId] = useState>(
+  const [tierByOrderId, setTierByOrderId] = useState(
     () => new Map(),
   );
-  const [tierByOrderRef, setTierByOrderRef] = useState>(
+  const [tierByOrderRef, setTierByOrderRef] = useState(
     () => new Map(),
   );
   const [ledger, setLedger] = useState<LedgerRow[]>([]);

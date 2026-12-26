@@ -381,6 +381,7 @@ function PublicEventPage() {
       }
 
       // Paid order: PIN verified on your checkout handoff / Paystack flow
+      clearTicketingCheckoutDraft();
       setShowPinModal(false);
       setPin("");
       toast.info(
