@@ -5,6 +5,11 @@ import { callEdgeFunction } from "@/lib/supabase";
 const ECDSA_SERVER = "vevupay.ecdsa.purchase";
 const DEVICE_ID_KEY = "vevupay_device_id";
 
+export type TransactionBiometricStatus = {
+  enabled: boolean;
+  reason?: string;
+};
+
 export function getDeviceId(): string {
   let id = localStorage.getItem(DEVICE_ID_KEY);
   if (!id) {
@@ -63,7 +68,8 @@ function rawToDer(raw: Uint8Array): Uint8Array {
   der[i++] = totalLen;
   der[i++] = 0x02;
   der[i++] = rP.length;
-  der.set(rP, i); i += rP.length;
+  der.set(rP, i);
+  i += rP.length;
   der[i++] = 0x02;
   der[i++] = sP.length;
   der.set(sP, i);
@@ -80,29 +86,51 @@ export async function hasTransactionBiometricKey(): Promise<boolean> {
   }
 }
 
-export async function isTransactionBiometricEnabled(): Promise<boolean> {
+export async function getTransactionBiometricStatus(): Promise<TransactionBiometricStatus> {
+  if (!Capacitor.isNativePlatform()) {
+    return { enabled: false, reason: "Not running inside Capacitor native app." };
+  }
+
+  const deviceId = getDeviceId();
+
   try {
-    if (!Capacitor.isNativePlatform()) return false;
-    const deviceId = getDeviceId();
     const res = await callEdgeFunction<any>("device-management", {
       action: "get_biometric_settings",
       device_id: deviceId,
     });
     const s = res?.settings;
-    if (!s) return false;
-    
-    const serverEnabled = s.transaction_biometrics_enabled === true &&
-                          s.biometric_device_id === deviceId &&
-                          s.device_registered === true &&
-                          s.device_has_key === true;
-                          
-    if (!serverEnabled) return false;
-    
-    return await hasTransactionBiometricKey();
-  } catch (err) {
+
+    if (!s) {
+      return { enabled: false, reason: "No biometric settings returned." };
+    }
+    if (s.transaction_biometrics_enabled !== true) {
+      return { enabled: false, reason: "Transaction biometrics disabled on server." };
+    }
+    if (s.biometric_device_id !== deviceId) {
+      return { enabled: false, reason: "Device ID mismatch with biometric settings." };
+    }
+    if (s.device_registered !== true || s.device_has_key !== true) {
+      return { enabled: false, reason: "Device not registered or missing public key." };
+    }
+
+    const hasKey = await hasTransactionBiometricKey();
+    if (!hasKey) {
+      return { enabled: false, reason: "No biometric key in native keychain." };
+    }
+
+    return { enabled: true };
+  } catch (err: any) {
     console.warn("[BIOMETRIC] Settings check failed:", err);
-    return false;
+    return {
+      enabled: false,
+      reason: err?.message || "Failed to check biometric settings.",
+    };
   }
+}
+
+export async function isTransactionBiometricEnabled(): Promise<boolean> {
+  const status = await getTransactionBiometricStatus();
+  return status.enabled;
 }
 
 export async function enrollTransactionBiometricKey(currentPassword: string): Promise<void> {
