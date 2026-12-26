@@ -308,8 +308,6 @@ async function requestBiometricSignature(params: {
   }
 }
 
-// Reconstructs the same `details` object the edge function builds inside
-// authorizePurchase — must match key order exactly for hash to compute the same.
 function buildAuthDetails(
   service: ServiceKey,
   providerSlug: string,
@@ -429,7 +427,6 @@ function PurchasePage() {
   const verifyRequestId = useRef(0);
   const planRequestId = useRef(0);
 
-  // Idempotency & concurrency guards for purchase submissions
   const submitInFlightRef = useRef(false);
   const attemptReferenceRef = useRef<string | null>(null);
 
@@ -437,7 +434,6 @@ function PurchasePage() {
     attemptReferenceRef.current = null;
   }, [key, providerSlug, planId, selectedCategory, amount, recipient, meterType]);
 
-  // Reset service-specific selection state whenever the route service changes
   useEffect(() => {
     planRequestId.current += 1;
     verifyRequestId.current += 1;
@@ -472,6 +468,7 @@ function PurchasePage() {
 
   // Biometric states
   const [biometricAvailable, setBiometricAvailable] = useState(false);
+  const [biometricReason, setBiometricReason] = useState<string | null>(null);
   const [biometricInProgress, setBiometricInProgress] = useState(false);
   const [biometricError, setBiometricError] = useState<string | null>(null);
 
@@ -491,6 +488,7 @@ function PurchasePage() {
     setTransactionPin("");
     setPinError(null);
     setBiometricError(null);
+    setBiometricReason(null);
     setBiometricInProgress(false);
   };
 
@@ -499,14 +497,48 @@ function PurchasePage() {
 
     let cancelled = false;
     setBiometricAvailable(false);
+    setBiometricReason(null);
     setBiometricError(null);
     setBiometricInProgress(false);
 
     (async () => {
-      const enabled = await isTransactionBiometricEnabled();
-      if (!cancelled) {
-        setBiometricAvailable(enabled && isBiometricBridgeAvailable());
+      let enabled = false;
+      try {
+        enabled = await isTransactionBiometricEnabled();
+      } catch (err) {
+        console.warn("[Biometric] isTransactionBiometricEnabled threw:", err);
+        if (!cancelled) {
+          setBiometricReason("Could not read biometric setting.");
+          setBiometricAvailable(false);
+        }
+        return;
       }
+
+      const bridge = getBiometricBridge();
+      const bridgeReady = isBiometricBridgeAvailable();
+
+      console.info("[Biometric] modal check", {
+        enabled,
+        bridgeReady,
+        hasBridgeObject: Boolean(bridge),
+        bridgeKeys: bridge ? Object.getOwnPropertyNames(bridge) : [],
+      });
+
+      if (cancelled) return;
+
+      if (!enabled) {
+        setBiometricReason("Transaction biometrics are off for this session/account.");
+        setBiometricAvailable(false);
+        return;
+      }
+
+      if (!bridgeReady) {
+        setBiometricReason("Android biometric bridge is not attached in this WebView.");
+        setBiometricAvailable(false);
+        return;
+      }
+
+      setBiometricAvailable(true);
     })();
 
     return () => {
@@ -1123,12 +1155,16 @@ function PurchasePage() {
     setPinModalOpen(true);
   };
 
-  // Unified purchase handler — handles both PIN and biometric auth
   const executePurchase = async (mode: "pin" | "biometric") => {
     if (submitInFlightRef.current) return;
 
     if (mode === "biometric") {
-      const biometricEnabled = await isTransactionBiometricEnabled();
+      let biometricEnabled = false;
+      try {
+        biometricEnabled = await isTransactionBiometricEnabled();
+      } catch {
+        biometricEnabled = false;
+      }
       if (!biometricEnabled || !isBiometricBridgeAvailable()) {
         setBiometricAvailable(false);
         setBiometricError("Purchase biometrics are not enabled for this device. Use your Transaction PIN.");
@@ -1202,7 +1238,6 @@ function PurchasePage() {
         payload.customer_id = recipient.trim();
       }
 
-      // ── Auth fields ────────────────────────────────────────────
       if (mode === "pin") {
         payload.pin = transactionPin;
       } else {
@@ -1291,13 +1326,11 @@ function PurchasePage() {
           return;
         }
 
-        // Biometric-specific error — stay in modal
         if (mode === "biometric" && cleanMsg.toLowerCase().includes("biometric")) {
           setBiometricError(cleanMsg);
           return;
         }
 
-        // PIN-specific error — clear input, stay in modal
         if (cleanMsg.toLowerCase().includes("pin")) {
           setTransactionPin("");
           setPinError(cleanMsg);
@@ -2204,7 +2237,6 @@ function PurchasePage() {
             </div>
 
             <div className="p-6">
-              {/* Biometric option */}
               {biometricAvailable && (
                 <>
                   <button
@@ -2249,7 +2281,6 @@ function PurchasePage() {
                       setPinError(null);
                       const next = e.target.value.replace(/\D/g, "").slice(0, 6);
                       setTransactionPin(next);
-                      // Close keyboard as soon as the 6th digit lands
                       if (next.length === 6) {
                         e.target.blur();
                       }
@@ -2276,6 +2307,12 @@ function PurchasePage() {
                     </div>
                   ))}
                 </div>
+
+                {!biometricAvailable && biometricReason && (
+                  <p className="mt-3 text-center text-xs text-muted-foreground">
+                    {biometricReason}
+                  </p>
+                )}
 
                 {(pinError || biometricError) && (
                   <div
