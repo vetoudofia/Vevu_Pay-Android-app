@@ -1,805 +1,1254 @@
-// src/routes/_authenticated/airtime-to-cash.tsx
-import { createFileRoute, Link } from "@tanstack/react-router";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useMemo, useState } from "react";
-import {
-  ArrowLeft,
-  ArrowRightLeft,
-  CheckCircle2,
-  Info,
-  Loader2,
-  RefreshCw,
-  ShieldAlert,
-  Smartphone,
-} from "lucide-react";
-import { toast } from "sonner";
-import { supabase } from "@/lib/supabase";
-import { useAuth } from "@/hooks/use-auth";
-import { invalidateAfterPurchase } from "@/lib/query-invalidations";
+// supabase/functions/airtime-to-cash/index.ts
+import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 
-export const Route = createFileRoute("/_authenticated/airtime-to-cash")({
-  head: () => ({ meta: [{ title: "Airtime to Cash — VevuPay" }] }),
-  component: AirtimeToCashPage,
-});
+const corsHeaders = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers":
+    "authorization, x-client-info, apikey, content-type",
+};
 
+const DEFAULT_BASE_URL = "https://api.vendpower.ng/api/v1";
 const MIN_CONVERT_AMOUNT = 500;
 const MAX_CONVERT_AMOUNT = 50000;
 
-const MTN_PREFIXES = new Set([
-  "0702",
-  "0703",
-  "0704",
-  "0706",
-  "0803",
-  "0806",
-  "0810",
-  "0813",
-  "0814",
-  "0816",
-  "0903",
-  "0906",
-  "0913",
-  "0916",
-]);
+type ActionType =
+  | "billers"
+  | "send_otp"
+  | "verify_otp"
+  | "refresh_balance"
+  | "prepare"
+  | "convert"
+  | "poll_payout";
 
-const AIRTEL_PREFIXES = new Set([
-  "0701",
-  "0708",
-  "0802",
-  "0808",
-  "0812",
-  "0901",
-  "0902",
-  "0904",
-  "0907",
-  "0911",
-  "0912",
-]);
+type PayoutMethod = "wallet" | "bank";
 
-interface A2CBiller {
-  id: number;
-  name: string;
-  code: "MTN" | "AIRTEL" | string;
-  network: string;
-  min_amount: number;
-  max_amount: number;
-  convert_percent: number;
-  you_receive_preview?: number;
-  requires_otp?: boolean;
-  requires_prepare?: boolean;
-  requires_transfer_otp?: boolean;
-  requires_share_pin?: boolean;
-  share_pin_help?: string[] | null;
+interface RequestBody {
+  action: ActionType;
+  biller_code?: string;
+  phone?: string;
+  otp?: string;
+  session_id?: string;
+  amount?: number | string;
+  pin?: string;
+  idempotency_key?: string;
+  payout_method?: PayoutMethod;
+  beneficiary_id?: string;
+  reference?: string;
 }
 
-interface SessionState {
-  session_id: string;
-  phone: string;
-  convert_percent: number;
-  airtime_balance?: number | null;
-  airtime_value?: string | null;
-  expires_at?: string;
+function jsonResponse(payload: unknown, status = 200) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: { ...corsHeaders, "Content-Type": "application/json" },
+  });
 }
 
-interface ConversionResult {
-  id: string;
-  reference: string;
-  status: string;
-  biller_code: string;
-  phone: string;
-  face_amount: number;
-  credit_amount: number;
-  convert_percent: number;
-  wallet_credited: boolean;
-  airtime_balance?: number | null;
-  airtime_value?: string | null;
+function handleVendpowerError(
+  step: string,
+  vpRes: { status: number; data: Record<string, unknown> },
+) {
+  console.error(
+    `[A2C ${step}] VendPower HTTP ${vpRes.status}:`,
+    JSON.stringify(vpRes.data),
+  );
+  const message =
+    typeof vpRes.data?.message === "string" && vpRes.data.message.trim()
+      ? vpRes.data.message
+      : `VendPower rejected request (${vpRes.status})`;
+  const code =
+    typeof vpRes.data?.code === "string" ? vpRes.data.code : undefined;
+
+  return jsonResponse(
+    {
+      success: false,
+      message,
+      ...(code ? { code } : {}),
+      provider_status: vpRes.status,
+    },
+    vpRes.status >= 400 && vpRes.status < 600 ? vpRes.status : 400,
+  );
 }
 
-function formatNgn(amount: number): string {
-  return `₦${amount.toLocaleString("en-NG", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2,
-  })}`;
-}
-
-function createUuid(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
-    return crypto.randomUUID();
-  }
-  return `a2c_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
-}
-
-function normalizePhoneDigits(raw: string): string {
+function normalizePhone(raw?: string): string | null {
+  if (!raw) return null;
   const digits = raw.replace(/\D/g, "");
   if (digits.length === 11 && digits.startsWith("0")) return digits;
   if (digits.length === 13 && digits.startsWith("234")) {
     return `0${digits.slice(3)}`;
   }
   if (digits.length === 10) return `0${digits}`;
-  return digits;
-}
-
-function getNetworkPrefixMismatch(
-  rawPhone: string,
-  network: "MTN" | "AIRTEL",
-): string | null {
-  const trimmed = rawPhone.trim();
-  if (!trimmed) return null;
-
-  const normalized = normalizePhoneDigits(trimmed);
-  if (normalized.length < 4) return null;
-
-  const prefix = normalized.slice(0, 4);
-  if (network === "MTN" && AIRTEL_PREFIXES.has(prefix)) {
-    return `Prefix ${prefix} looks like an Airtel number, not MTN. Switch to Airtel or enter an MTN number.`;
-  }
-  if (network === "AIRTEL" && MTN_PREFIXES.has(prefix)) {
-    return `Prefix ${prefix} looks like an MTN number, not Airtel. Switch to MTN or enter an Airtel number.`;
-  }
-
-  if (normalized.length >= 11) {
-    const allowed = network === "MTN" ? MTN_PREFIXES : AIRTEL_PREFIXES;
-    if (!allowed.has(prefix)) {
-      return `Phone number ${normalized} does not match standard ${network} prefixes (${prefix}). Verify the number or network.`;
-    }
-  }
-
   return null;
 }
 
-async function extractFunctionError(error: unknown): Promise<string> {
-  if (error && typeof error === "object" && "context" in error) {
-    const ctx = (error as { context?: Response }).context;
-    if (ctx && typeof ctx.text === "function") {
-      try {
-        const rawText = await ctx.clone().text();
-        if (rawText) {
-          const body = JSON.parse(rawText) as { message?: string };
-          if (typeof body?.message === "string" && body.message.trim()) {
-            const msg = body.message.trim();
-            if (msg.toLowerCase().includes("taking longer than usual")) {
-              return `${msg} Also verify your 4-digit network Share PIN is correct before retrying.`;
-            }
-            return msg;
-          }
-        }
-      } catch {
-        // Fallback to generic error message below
-      }
-    }
+async function vendpowerRequest(
+  baseUrl: string,
+  apiKey: string,
+  path: string,
+  method: "GET" | "POST",
+  body?: Record<string, unknown>,
+) {
+  const url = `${baseUrl.replace(/\/+$/, "")}${path}`;
+  const res = await fetch(url, {
+    method,
+    headers: {
+      "X-API-Key": apiKey,
+      Accept: "application/json",
+      ...(body ? { "Content-Type": "application/json" } : {}),
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+
+  const text = await res.text();
+  let parsed: Record<string, unknown> = {};
+  try {
+    parsed = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+  } catch {
+    parsed = { success: false, message: text || "Invalid JSON from VendPower" };
   }
-  return error instanceof Error && error.message
-    ? error.message
-    : "Request failed";
+
+  return { ok: res.ok, status: res.status, data: parsed };
 }
 
-async function invokeA2C<T>(payload: Record<string, unknown>): Promise<T> {
-  const { data, error } = await supabase.functions.invoke("airtime-to-cash", {
-    body: payload,
+async function pollOrRequeryTransaction(
+  baseUrl: string,
+  apiKey: string,
+  txIdentifier: string | number,
+) {
+  const encoded = encodeURIComponent(String(txIdentifier));
+  let latest = await vendpowerRequest(
+    baseUrl,
+    apiKey,
+    `/transactions/${encoded}`,
+    "GET",
+  );
+
+  let txData = (latest.data?.data ?? latest.data) as Record<string, unknown>;
+  let status = String(txData?.status ?? "").toLowerCase();
+
+  if (status === "processing" || status === "pending") {
+    const requeryRes = await vendpowerRequest(
+      baseUrl,
+      apiKey,
+      `/transactions/${encoded}/requery`,
+      "POST",
+    );
+    if (requeryRes.ok) {
+      latest = requeryRes;
+      txData = (latest.data?.data ?? latest.data) as Record<string, unknown>;
+      status = String(txData?.status ?? "").toLowerCase();
+    }
+  }
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    if (status !== "processing" && status !== "pending") break;
+    await new Promise((r) => setTimeout(r, 1500));
+    latest = await vendpowerRequest(
+      baseUrl,
+      apiKey,
+      `/transactions/${encoded}`,
+      "GET",
+    );
+    txData = (latest.data?.data ?? latest.data) as Record<string, unknown>;
+    status = String(txData?.status ?? "").toLowerCase();
+  }
+
+  return { status, txData, raw: latest.data };
+}
+
+// ---------------------------------------------------------------------
+// Bank payout helpers (Paystack)
+// ---------------------------------------------------------------------
+type BeneficiaryRow = {
+  id: string;
+  user_id: string;
+  bank_code: string;
+  bank_name: string;
+  account_number: string;
+  account_name: string;
+  recipient_code: string | null;
+};
+
+type BankPayoutAttempt =
+  | {
+      ok: true;
+      payout: {
+        id: string;
+        reference: string;
+        paystack_transfer_code: string | null;
+        status: "pending" | "processing" | "success";
+        amount: number;
+        bank_name: string;
+        account_number: string;
+        account_name: string;
+        failure_reason: null;
+      };
+    }
+  | { ok: false; reason: string };
+
+async function attemptBankPayout(params: {
+  admin: ReturnType<typeof createClient>;
+  userId: string;
+  creditAmount: number;
+  beneficiaryId: string | undefined;
+  conversionId: string;
+  conversionReference: string;
+  paystackSecretKey: string;
+}): Promise<BankPayoutAttempt> {
+  const {
+    admin,
+    userId,
+    creditAmount,
+    beneficiaryId,
+    conversionId,
+    conversionReference,
+    paystackSecretKey,
+  } = params;
+
+  if (!beneficiaryId) {
+    return { ok: false, reason: "No bank account selected for payout." };
+  }
+
+  const { data: beneficiary, error: benErr } = await admin
+    .from("withdrawal_beneficiaries")
+    .select(
+      "id, user_id, bank_code, bank_name, account_number, account_name, recipient_code",
+    )
+    .eq("id", beneficiaryId)
+    .eq("user_id", userId)
+    .maybeSingle();
+
+  if (benErr || !beneficiary) {
+    return { ok: false, reason: "Selected bank account not found." };
+  }
+  const ben = beneficiary as BeneficiaryRow;
+
+  if (!ben.recipient_code) {
+    return {
+      ok: false,
+      reason: "Bank account is missing a Paystack recipient code. Remove and re-add it.",
+    };
+  }
+
+  // Respect the verified withdrawal name lock if it exists
+  const { data: profile } = await admin
+    .from("profiles")
+    .select("verified_withdrawal_account_name")
+    .eq("id", userId)
+    .maybeSingle();
+
+  if (
+    profile?.verified_withdrawal_account_name &&
+    profile.verified_withdrawal_account_name.trim().toLowerCase() !==
+      ben.account_name.trim().toLowerCase()
+  ) {
+    return {
+      ok: false,
+      reason: "Payout account name does not match your verified identity.",
+    };
+  }
+
+  const payoutRef = `a2c_payout_${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+
+  let paystackRes: Response;
+  let paystackJson: Record<string, any>;
+  try {
+    paystackRes = await fetch("https://api.paystack.co/transfer", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${paystackSecretKey}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        source: "balance",
+        amount: Math.round(creditAmount * 100),
+        recipient: ben.recipient_code,
+        reference: payoutRef,
+        reason: `VevuPay Airtime2Cash payout ${conversionReference}`,
+      }),
+    });
+    paystackJson = await paystackRes.json().catch(() => ({}));
+  } catch (fetchErr: any) {
+    return {
+      ok: false,
+      reason: fetchErr?.message || "Network error reaching Paystack transfer API.",
+    };
+  }
+
+  if (!paystackRes.ok || !paystackJson?.status) {
+    const failureMsg =
+      String(paystackJson?.message || "").trim() ||
+      `Paystack transfer failed (HTTP ${paystackRes.status}).`;
+    return { ok: false, reason: failureMsg };
+  }
+
+  const transferStatus = String(paystackJson?.data?.status || "").toLowerCase();
+  const nextStatus =
+    transferStatus === "success"
+      ? "success"
+      : transferStatus === "pending"
+        ? "pending"
+        : "processing";
+
+  const { data: payoutRow, error: insertErr } = await admin
+    .from("a2c_payouts")
+    .insert({
+      conversion_id: conversionId,
+      user_id: userId,
+      beneficiary_id: ben.id,
+      reference: payoutRef,
+      paystack_transfer_code: paystackJson?.data?.transfer_code ?? null,
+      status: nextStatus,
+      amount: creditAmount,
+      bank_code: ben.bank_code,
+      bank_name: ben.bank_name,
+      account_number: ben.account_number,
+      account_name: ben.account_name,
+      raw_response: paystackJson,
+    })
+    .select("id")
+    .single();
+
+  if (insertErr || !payoutRow) {
+    console.error("[A2C] payout row insert failed:", insertErr);
+    return {
+      ok: false,
+      reason: "Transfer initiated but could not be recorded. Contact support with reference " + payoutRef,
+    };
+  }
+
+  await admin
+    .from("withdrawal_beneficiaries")
+    .update({ last_used_at: new Date().toISOString() })
+    .eq("id", ben.id)
+    .eq("user_id", userId);
+
+  return {
+    ok: true,
+    payout: {
+      id: payoutRow.id,
+      reference: payoutRef,
+      paystack_transfer_code: paystackJson?.data?.transfer_code ?? null,
+      status: nextStatus,
+      amount: creditAmount,
+      bank_name: ben.bank_name,
+      account_number: ben.account_number,
+      account_name: ben.account_name,
+      failure_reason: null,
+    },
+  };
+}
+
+async function creditWalletForA2C(
+  admin: ReturnType<typeof createClient>,
+  userId: string,
+  amount: number,
+  reference: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const { error } = await admin.rpc("process_wallet_transaction", {
+    p_user_id: userId,
+    p_amount: amount,
+    p_reference: reference,
+    p_type: "add",
   });
   if (error) {
-    throw new Error(await extractFunctionError(error));
+    console.error("[A2C] wallet credit RPC failed:", error);
+    return { ok: false, error: error.message };
   }
-  const parsed = data as { success?: boolean; message?: string; data?: T };
-  if (parsed?.success === false) {
-    throw new Error(parsed.message || "Operation failed");
-  }
-  return (parsed?.data ?? parsed) as T;
+  return { ok: true };
 }
 
-function AirtimeToCashPage() {
-  const { user } = useAuth();
-  const queryClient = useQueryClient();
+Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") {
+    return new Response("ok", { headers: corsHeaders });
+  }
+  if (req.method !== "POST") {
+    return jsonResponse({ success: false, message: "Method not allowed" }, 405);
+  }
 
-  const [selectedCode, setSelectedCode] = useState<"MTN" | "AIRTEL">("MTN");
-  const [phone, setPhone] = useState("");
-  const [otpSent, setOtpSent] = useState(false);
-  const [otpCode, setOtpCode] = useState("");
-  const [sessionState, setSessionState] = useState<SessionState | null>(null);
+  try {
+    const supabaseUrl = Deno.env.get("SUPABASE_URL")!;
+    const supabaseAnonKey = Deno.env.get("SUPABASE_ANON_KEY")!;
+    const serviceRoleKey = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
+    const vendpowerApiKey = Deno.env.get("VENDPOWER_API_KEY");
+    const vendpowerBaseUrl =
+      Deno.env.get("VENDPOWER_BASE_URL") || DEFAULT_BASE_URL;
+    const paystackSecretKey = Deno.env.get("PAYSTACK_SECRET_KEY");
 
-  const [amountInput, setAmountInput] = useState("");
-  const [sharePin, setSharePin] = useState("");
-  const [idempotencyKey, setIdempotencyKey] = useState(() => createUuid());
-  const [receipt, setReceipt] = useState<ConversionResult | null>(null);
-
-  const {
-    data: billers = [],
-    isLoading: isLoadingBillers,
-    isError: isBillersError,
-    refetch: refetchBillers,
-  } = useQuery<A2CBiller[]>({
-    queryKey: ["a2c-billers", user?.id],
-    enabled: !!user?.id,
-    staleTime: 60_000,
-    queryFn: async () => {
-      const { data, error } = await supabase.functions.invoke("airtime-to-cash", {
-        body: { action: "billers" },
-      });
-      if (error) throw new Error(await extractFunctionError(error));
-      const res = data as { success?: boolean; data?: A2CBiller[] };
-      if (!res?.success || !Array.isArray(res.data)) {
-        throw new Error("Could not load Airtime to Cash networks");
-      }
-      return res.data;
-    },
-  });
-
-  const activeBiller = useMemo(
-    () =>
-      billers.find((b) => String(b.code).toUpperCase() === selectedCode) ?? null,
-    [billers, selectedCode],
-  );
-
-  const minAllowedAmount = Math.max(
-    MIN_CONVERT_AMOUNT,
-    Number(activeBiller?.min_amount ?? MIN_CONVERT_AMOUNT),
-  );
-  const maxAllowedAmount = Math.min(
-    MAX_CONVERT_AMOUNT,
-    Number(activeBiller?.max_amount ?? MAX_CONVERT_AMOUNT),
-  );
-
-  const phonePrefixError = useMemo(
-    () => getNetworkPrefixMismatch(phone, selectedCode),
-    [phone, selectedCode],
-  );
-
-  const faceAmountNum = Number(amountInput);
-  const amountValidationMessage = useMemo(() => {
-    if (!amountInput.trim()) return null;
-    if (!Number.isFinite(faceAmountNum) || faceAmountNum <= 0) {
-      return "Enter a valid airtime amount.";
-    }
-    if (faceAmountNum < minAllowedAmount) {
-      return `Minimum amount is ${formatNgn(minAllowedAmount)}.`;
-    }
-    if (faceAmountNum > maxAllowedAmount) {
-      return `Maximum amount is ${formatNgn(maxAllowedAmount)}.`;
-    }
-    return null;
-  }, [amountInput, faceAmountNum, minAllowedAmount, maxAllowedAmount]);
-
-  const isAmountValid =
-    amountInput.trim().length > 0 && amountValidationMessage === null;
-
-  useEffect(() => {
-    setOtpSent(false);
-    setOtpCode("");
-    setSessionState(null);
-    setReceipt(null);
-    setIdempotencyKey(createUuid());
-  }, [selectedCode]);
-
-  const sendOtpMutation = useMutation({
-    mutationFn: () =>
-      invokeA2C<{ phone?: string; otp_sent?: boolean }>({
-        action: "send_otp",
-        biller_code: "MTN",
-        phone,
-      }),
-    onSuccess: () => {
-      setOtpSent(true);
-      toast.success("OTP sent to your MTN line");
-    },
-    onError: (err: Error) => toast.error(err.message),
-  });
-
-  const verifyOtpMutation = useMutation({
-    mutationFn: () =>
-      invokeA2C<SessionState>({
-        action: "verify_otp",
-        biller_code: "MTN",
-        phone,
-        otp: otpCode,
-      }),
-    onSuccess: (data) => {
-      setSessionState(data);
-      toast.success("MTN line verified");
-    },
-    onError: (err: Error) => toast.error(err.message),
-  });
-
-  const prepareAirtelMutation = useMutation({
-    mutationFn: () =>
-      invokeA2C<SessionState>({
-        action: "prepare",
-        biller_code: "AIRTEL",
-        phone,
-      }),
-    onSuccess: (data) => {
-      setSessionState(data);
-      toast.success("Airtel session ready. Check SMS for transfer OTP.");
-    },
-    onError: (err: Error) => toast.error(err.message),
-  });
-
-  const refreshBalanceMutation = useMutation({
-    mutationFn: () =>
-      invokeA2C<{ airtime_balance?: number | null; airtime_value?: string | null }>({
-        action: "refresh_balance",
-        session_id: sessionState?.session_id,
-      }),
-    onSuccess: (data) => {
-      setSessionState((prev) =>
-        prev
-          ? {
-              ...prev,
-              airtime_balance: data.airtime_balance ?? prev.airtime_balance,
-              airtime_value: data.airtime_value ?? prev.airtime_value,
-            }
-          : prev,
+    if (!vendpowerApiKey) {
+      return jsonResponse(
+        { success: false, message: "VendPower API key is not configured" },
+        500,
       );
-      toast.success("Airtime balance refreshed");
-    },
-    onError: (err: Error) => toast.error(err.message),
-  });
+    }
 
-  const convertMutation = useMutation({
-    mutationFn: async () => {
-      const faceAmount = Number(amountInput);
-      const payload: Record<string, unknown> = {
-        action: "convert",
-        session_id: sessionState?.session_id,
+    const authHeader = req.headers.get("Authorization");
+    if (!authHeader) {
+      return jsonResponse(
+        { success: false, message: "Missing authorization" },
+        401,
+      );
+    }
+
+    const authClient = createClient(supabaseUrl, supabaseAnonKey, {
+      global: { headers: { Authorization: authHeader } },
+    });
+    const {
+      data: { user },
+      error: authError,
+    } = await authClient.auth.getUser();
+
+    if (authError || !user) {
+      return jsonResponse({ success: false, message: "Unauthorized" }, 401);
+    }
+
+    const admin = createClient(supabaseUrl, serviceRoleKey);
+    const body = (await req.json()) as RequestBody;
+    const action = body.action;
+
+    // ─── 1. BILLERS ────────────────────────────────────────────────
+    if (action === "billers") {
+      const vpRes = await vendpowerRequest(
+        vendpowerBaseUrl,
+        vendpowerApiKey,
+        "/airtime-to-cash/billers",
+        "GET",
+      );
+      if (!vpRes.ok) return handleVendpowerError("billers", vpRes);
+      return jsonResponse(vpRes.data, 200);
+    }
+
+    // ─── 2. MTN: SEND OTP ──────────────────────────────────────────
+    if (action === "send_otp") {
+      const billerCode = String(body.biller_code || "").toUpperCase();
+      const phone = normalizePhone(body.phone);
+      if (billerCode !== "MTN" || !phone) {
+        return jsonResponse(
+          { success: false, message: "Valid MTN phone number is required" },
+          422,
+        );
+      }
+      const vpRes = await vendpowerRequest(
+        vendpowerBaseUrl,
+        vendpowerApiKey,
+        "/airtime-to-cash/otp/send",
+        "POST",
+        { biller_code: "MTN", phone },
+      );
+      if (!vpRes.ok) return handleVendpowerError("send_otp", vpRes);
+      return jsonResponse(vpRes.data, 200);
+    }
+
+    // ─── 3. MTN: VERIFY OTP ────────────────────────────────────────
+    if (action === "verify_otp") {
+      const billerCode = String(body.biller_code || "").toUpperCase();
+      const phone = normalizePhone(body.phone);
+      const otp = String(body.otp || "").trim();
+      if (billerCode !== "MTN" || !phone || !otp) {
+        return jsonResponse(
+          { success: false, message: "Phone and OTP are required" },
+          422,
+        );
+      }
+      const vpRes = await vendpowerRequest(
+        vendpowerBaseUrl,
+        vendpowerApiKey,
+        "/airtime-to-cash/otp/verify",
+        "POST",
+        { biller_code: "MTN", phone, otp },
+      );
+      if (!vpRes.ok) return handleVendpowerError("verify_otp", vpRes);
+
+      const vpData = (vpRes.data?.data ?? {}) as Record<string, unknown>;
+      const providerSessionId = String(vpData.session_id || "");
+      const convertPercent = Number(vpData.convert_percent ?? 0);
+      const expiresIn = Math.max(60, Number(vpData.expires_in ?? 900));
+      const airtimeBalance =
+        vpData.airtime_balance !== undefined && vpData.airtime_balance !== null
+          ? Number(vpData.airtime_balance)
+          : null;
+      const airtimeValue =
+        typeof vpData.airtime_value === "string" ? vpData.airtime_value : null;
+
+      if (!providerSessionId) {
+        return jsonResponse(
+          { success: false, message: "No session returned by provider" },
+          502,
+        );
+      }
+
+      const expiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
+      const { data: sessionRow, error: insertError } = await admin
+        .from("airtime_to_cash_sessions")
+        .insert({
+          user_id: user.id,
+          biller_code: "MTN",
+          phone,
+          provider_session_id: providerSessionId,
+          convert_percent: convertPercent,
+          airtime_balance: airtimeBalance,
+          airtime_value: airtimeValue,
+          status: "active",
+          expires_at: expiresAt,
+        })
+        .select(
+          "id, biller_code, phone, convert_percent, airtime_balance, airtime_value, expires_at",
+        )
+        .single();
+
+      if (insertError) {
+        console.error("[A2C verify_otp] DB session insert failed:", insertError);
+        return jsonResponse(
+          { success: false, message: "Could not save conversion session" },
+          500,
+        );
+      }
+
+      return jsonResponse(
+        {
+          success: true,
+          message: String(vpRes.data?.message ?? "OTP verified."),
+          data: {
+            session_id: sessionRow.id,
+            phone: sessionRow.phone,
+            convert_percent: sessionRow.convert_percent,
+            airtime_balance: sessionRow.airtime_balance,
+            airtime_value: sessionRow.airtime_value,
+            expires_at: sessionRow.expires_at,
+          },
+        },
+        200,
+      );
+    }
+
+    // ─── 4. MTN: REFRESH AIRTIME BALANCE ───────────────────────────
+    if (action === "refresh_balance") {
+      if (!body.session_id) {
+        return jsonResponse(
+          { success: false, message: "Missing session_id" },
+          422,
+        );
+      }
+
+      const { data: sessionRow } = await admin
+        .from("airtime_to_cash_sessions")
+        .select("*")
+        .eq("id", body.session_id)
+        .eq("user_id", user.id)
+        .eq("status", "active")
+        .maybeSingle();
+
+      if (!sessionRow || new Date(sessionRow.expires_at) <= new Date()) {
+        return jsonResponse(
+          { success: false, message: "Session expired. Please verify OTP again." },
+          422,
+        );
+      }
+
+      const vpRes = await vendpowerRequest(
+        vendpowerBaseUrl,
+        vendpowerApiKey,
+        "/airtime-to-cash/balance",
+        "POST",
+        { session_id: sessionRow.provider_session_id },
+      );
+      if (!vpRes.ok) return handleVendpowerError("refresh_balance", vpRes);
+
+      const vpData = (vpRes.data?.data ?? {}) as Record<string, unknown>;
+      const airtimeBalance =
+        vpData.airtime_balance !== undefined && vpData.airtime_balance !== null
+          ? Number(vpData.airtime_balance)
+          : sessionRow.airtime_balance;
+      const airtimeValue =
+        typeof vpData.airtime_value === "string"
+          ? vpData.airtime_value
+          : sessionRow.airtime_value;
+
+      await admin
+        .from("airtime_to_cash_sessions")
+        .update({
+          airtime_balance: airtimeBalance,
+          airtime_value: airtimeValue,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", sessionRow.id);
+
+      return jsonResponse(
+        {
+          success: true,
+          data: {
+            session_id: sessionRow.id,
+            airtime_balance: airtimeBalance,
+            airtime_value: airtimeValue,
+          },
+        },
+        200,
+      );
+    }
+
+    // ─── 5. AIRTEL: PREPARE ────────────────────────────────────────
+    if (action === "prepare") {
+      const billerCode = String(body.biller_code || "").toUpperCase();
+      const phone = normalizePhone(body.phone);
+      if (billerCode !== "AIRTEL" || !phone) {
+        return jsonResponse(
+          { success: false, message: "Valid Airtel phone number is required" },
+          422,
+        );
+      }
+      const vpRes = await vendpowerRequest(
+        vendpowerBaseUrl,
+        vendpowerApiKey,
+        "/airtime-to-cash/prepare",
+        "POST",
+        { biller_code: "AIRTEL", phone },
+      );
+      if (!vpRes.ok) return handleVendpowerError("prepare", vpRes);
+
+      const vpData = (vpRes.data?.data ?? {}) as Record<string, unknown>;
+      const providerSessionId = String(vpData.session_id || "");
+      const convertPercent = Number(vpData.convert_percent ?? 0);
+      const expiresIn = Math.max(60, Number(vpData.expires_in ?? 900));
+
+      if (!providerSessionId) {
+        return jsonResponse(
+          { success: false, message: "No session returned by provider" },
+          502,
+        );
+      }
+
+      const expiresAt = new Date(Date.now() + expiresIn * 1000).toISOString();
+      const { data: sessionRow, error: insertError } = await admin
+        .from("airtime_to_cash_sessions")
+        .insert({
+          user_id: user.id,
+          biller_code: "AIRTEL",
+          phone,
+          provider_session_id: providerSessionId,
+          convert_percent: convertPercent,
+          status: "active",
+          expires_at: expiresAt,
+        })
+        .select("id, biller_code, phone, convert_percent, expires_at")
+        .single();
+
+      if (insertError) {
+        console.error("[A2C prepare] DB session insert failed:", insertError);
+        return jsonResponse(
+          { success: false, message: "Could not save Airtel session" },
+          500,
+        );
+      }
+
+      return jsonResponse(
+        {
+          success: true,
+          message: String(
+            vpRes.data?.message ??
+              "Enter amount, the OTP sent to your line, and your Airtel share PIN.",
+          ),
+          data: {
+            session_id: sessionRow.id,
+            phone: sessionRow.phone,
+            convert_percent: sessionRow.convert_percent,
+            expires_at: sessionRow.expires_at,
+          },
+        },
+        200,
+      );
+    }
+
+    // ─── 6. CONVERT AIRTIME TO CASH ────────────────────────────────
+    if (action === "convert") {
+      const faceAmount = Number(body.amount);
+      const pin = String(body.pin || "").trim();
+      const idempotencyKey = String(body.idempotency_key || "").trim();
+      const payoutMethod: PayoutMethod =
+        body.payout_method === "bank" ? "bank" : "wallet";
+      const beneficiaryId =
+        payoutMethod === "bank" && typeof body.beneficiary_id === "string"
+          ? body.beneficiary_id.trim()
+          : undefined;
+
+      if (
+        !body.session_id ||
+        !Number.isFinite(faceAmount) ||
+        faceAmount <= 0 ||
+        !pin ||
+        !idempotencyKey
+      ) {
+        return jsonResponse(
+          {
+            success: false,
+            message:
+              "Session, valid amount, share PIN, and idempotency key are required",
+          },
+          422,
+        );
+      }
+
+      if (payoutMethod === "bank" && !beneficiaryId) {
+        return jsonResponse(
+          {
+            success: false,
+            message: "Select a payout bank account to send funds to a bank.",
+          },
+          422,
+        );
+      }
+
+      if (payoutMethod === "bank" && !paystackSecretKey) {
+        return jsonResponse(
+          {
+            success: false,
+            message:
+              "Bank payout is temporarily unavailable. Please choose wallet or try again later.",
+          },
+          500,
+        );
+      }
+
+      if (faceAmount < MIN_CONVERT_AMOUNT || faceAmount > MAX_CONVERT_AMOUNT) {
+        return jsonResponse(
+          {
+            success: false,
+            message: `Amount must be between NGN ${MIN_CONVERT_AMOUNT.toFixed(2)} and NGN ${MAX_CONVERT_AMOUNT.toFixed(2)}.`,
+          },
+          422,
+        );
+      }
+
+      // Idempotency check
+      const { data: existingConv } = await admin
+        .from("airtime_to_cash_conversions")
+        .select("*")
+        .eq("idempotency_key", idempotencyKey)
+        .maybeSingle();
+
+      if (existingConv) {
+        if (existingConv.user_id !== user.id) {
+          return jsonResponse({ success: false, message: "Forbidden" }, 403);
+        }
+        const existingPayoutMethod =
+          (existingConv.payout_method as PayoutMethod) || "wallet";
+        let payout: Record<string, unknown> | null = null;
+        if (existingPayoutMethod === "bank" && existingConv.payout_reference) {
+          const { data: payoutRow } = await admin
+            .from("a2c_payouts")
+            .select(
+              "id, reference, status, amount, bank_name, account_number, account_name, failure_reason",
+            )
+            .eq("reference", existingConv.payout_reference)
+            .maybeSingle();
+          if (payoutRow) payout = payoutRow as Record<string, unknown>;
+        }
+        return jsonResponse(
+          {
+            success: existingConv.provider_status === "success",
+            message:
+              existingConv.provider_status === "success"
+                ? "Conversion already completed."
+                : `Conversion status: ${existingConv.provider_status}`,
+            data: {
+              ...existingConv,
+              payout,
+            },
+          },
+          200,
+        );
+      }
+
+      // Load conversion session
+      const { data: sessionRow } = await admin
+        .from("airtime_to_cash_sessions")
+        .select("*")
+        .eq("id", body.session_id)
+        .eq("user_id", user.id)
+        .eq("status", "active")
+        .maybeSingle();
+
+      if (
+        !sessionRow ||
+        !sessionRow.provider_session_id ||
+        new Date(sessionRow.expires_at) <= new Date()
+      ) {
+        return jsonResponse(
+          {
+            success: false,
+            message: "Conversion session expired. Please restart verification.",
+          },
+          422,
+        );
+      }
+
+      const billerCode = sessionRow.biller_code as "MTN" | "AIRTEL";
+      const convertPayload: Record<string, unknown> = {
+        biller_code: billerCode,
+        session_id: sessionRow.provider_session_id,
         amount: faceAmount,
-        pin: sharePin,
+        pin,
         idempotency_key: idempotencyKey,
       };
-      if (selectedCode === "AIRTEL") {
-        payload.otp = otpCode;
-      }
-      const { data, error } = await supabase.functions.invoke("airtime-to-cash", {
-        body: payload,
-      });
-      if (error) {
-        throw new Error(await extractFunctionError(error));
-      }
-      const parsed = data as {
-        success?: boolean;
-        message?: string;
-        data?: ConversionResult;
-      };
-      if (!parsed?.data) {
-        throw new Error(parsed?.message || "Conversion failed");
-      }
-      return {
-        ok: Boolean(parsed.success),
-        message: parsed.message || "Conversion processed",
-        result: parsed.data,
-      };
-    },
-    onSuccess: ({ ok, message, result }) => {
-      setReceipt(result);
-      setSharePin("");
-      setOtpCode("");
-      setIdempotencyKey(createUuid());
-      if (ok && result.wallet_credited) {
-        toast.success(message);
-        if (user?.id) {
-          void invalidateAfterPurchase(queryClient, user.id);
-        }
-        if (selectedCode === "MTN") {
-          setSessionState((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  airtime_balance:
-                    result.airtime_balance !== undefined &&
-                    result.airtime_balance !== null
-                      ? Number(result.airtime_balance)
-                      : prev.airtime_balance,
-                  airtime_value:
-                    typeof result.airtime_value === "string"
-                      ? result.airtime_value
-                      : prev.airtime_value,
-                }
-              : prev,
+
+      if (billerCode === "AIRTEL") {
+        const transferOtp = String(body.otp || "").trim();
+        if (!transferOtp) {
+          return jsonResponse(
+            { success: false, message: "Airtel transfer OTP is required" },
+            422,
           );
         }
-      } else {
-        toast.info(message);
+        convertPayload.phone = sessionRow.phone;
+        convertPayload.otp = transferOtp;
       }
-    },
-    onError: (err: Error) => toast.error(err.message),
-  });
 
-  const ratePercent =
-    sessionState?.convert_percent ?? activeBiller?.convert_percent ?? 0;
-  const estimatedCredit =
-    Number.isFinite(faceAmountNum) && faceAmountNum > 0
-      ? (faceAmountNum * ratePercent) / 100
-      : 0;
+      // Call VendPower to convert airtime
+      const vpRes = await vendpowerRequest(
+        vendpowerBaseUrl,
+        vendpowerApiKey,
+        "/airtime-to-cash/convert",
+        "POST",
+        convertPayload,
+      );
 
-  return (
-    <div className="space-y-6 pb-20">
-      <div className="flex items-center gap-3">
-        <Link
-          to="/dashboard"
-          aria-label="Back to dashboard"
-          className="rounded-2xl border border-slate-800 bg-slate-900/90 p-2.5 text-slate-300 transition hover:border-slate-700 hover:text-white"
-        >
-          <ArrowLeft className="h-4 w-4" />
-        </Link>
-        <div>
-          <h1 className="flex items-center gap-2 text-lg font-extrabold tracking-tight text-white">
-            <ArrowRightLeft className="h-5 w-5 text-cyan-400" />
-            Airtime to Cash
-          </h1>
-          <p className="text-xs text-slate-400">
-            Convert airtime on your line directly into your VevuPay wallet
-          </p>
-        </div>
-      </div>
+      if (!vpRes.ok && vpRes.status !== 202) {
+        return handleVendpowerError("convert", vpRes);
+      }
 
-      {receipt && (
-        <section
-          className={`rounded-3xl border p-5 space-y-2.5 ${
-            receipt.wallet_credited
-              ? "border-emerald-500/40 bg-emerald-950/25"
-              : "border-amber-500/40 bg-amber-950/20"
-          }`}
-        >
-          <div className="flex items-center justify-between">
-            <span className="flex items-center gap-2 text-sm font-extrabold text-white">
-              <CheckCircle2
-                className={`h-4 w-4 ${
-                  receipt.wallet_credited ? "text-emerald-400" : "text-amber-300"
-                }`}
-              />
-              {receipt.wallet_credited
-                ? "Wallet Credited"
-                : `Status: ${receipt.status}`}
-            </span>
-            <span className="font-mono text-xs text-slate-300">
-              {receipt.reference}
-            </span>
-          </div>
-          <p className="text-xs text-slate-300">
-            Converted{" "}
-            <strong className="text-white">
-              {formatNgn(receipt.face_amount)}
-            </strong>{" "}
-            ({receipt.biller_code} · {receipt.phone}) at{" "}
-            <strong className="text-cyan-300">{receipt.convert_percent}%</strong>{" "}
-            →{" "}
-            <strong className="text-emerald-300">
-              {formatNgn(receipt.credit_amount)}
-            </strong>
-          </p>
-          {typeof receipt.airtime_value === "string" && receipt.airtime_value && (
-            <p className="text-xs text-slate-400">
-              Remaining line airtime: {receipt.airtime_value}
-            </p>
-          )}
-        </section>
-      )}
+      let vpTx = (vpRes.data?.data ?? {}) as Record<string, unknown>;
+      let txStatus = String(
+        vpTx.status ?? (vpRes.status === 202 ? "processing" : "success"),
+      ).toLowerCase();
 
-      <section className="rounded-3xl border border-slate-800/80 bg-slate-900/70 p-5 space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-            1. Select Network
-          </h2>
-          {activeBiller && (
-            <span className="rounded-full bg-cyan-500/15 px-3 py-1 text-xs font-bold text-cyan-300">
-              Rate: {activeBiller.convert_percent}%
-            </span>
-          )}
-        </div>
+      if (txStatus === "processing" || txStatus === "pending") {
+        const lookupRef = String(vpTx.id ?? vpTx.reference ?? idempotencyKey);
+        const polled = await pollOrRequeryTransaction(
+          vendpowerBaseUrl,
+          vendpowerApiKey,
+          lookupRef,
+        );
+        txStatus = polled.status || txStatus;
+        vpTx = { ...vpTx, ...polled.txData };
+      }
 
-        {isBillersError ? (
-          <div className="flex items-center justify-between rounded-2xl border border-rose-500/30 bg-rose-950/20 p-3 text-xs text-rose-200">
-            <span>Unable to load networks</span>
-            <button
-              type="button"
-              onClick={() => void refetchBillers()}
-              className="font-bold text-rose-300 underline"
-            >
-              Retry
-            </button>
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 gap-3">
-            {(["MTN", "AIRTEL"] as const).map((code) => {
-              const info = billers.find(
-                (b) => String(b.code).toUpperCase() === code,
+      const effectivePercent = Number(
+        (vpTx.metadata as Record<string, unknown> | undefined)?.convert_percent ??
+          sessionRow.convert_percent ??
+          0,
+      );
+      const computedCredit = Number(
+        vpTx.receive_amount ??
+          (txStatus === "success" ? vpTx.amount : undefined) ??
+          Number(((faceAmount * effectivePercent) / 100).toFixed(2)),
+      );
+
+      const conversionReference = String(
+        vpTx.reference ?? vpTx.id ?? idempotencyKey,
+      );
+
+      // Insert conversion row
+      const { data: convRow, error: convInsertErr } = await admin
+        .from("airtime_to_cash_conversions")
+        .insert({
+          user_id: user.id,
+          session_id: sessionRow.id,
+          idempotency_key: idempotencyKey,
+          biller_code: billerCode,
+          phone: sessionRow.phone,
+          face_amount: faceAmount,
+          convert_percent: effectivePercent,
+          credit_amount: computedCredit,
+          provider_reference: conversionReference,
+          provider_status: txStatus,
+          wallet_credited: false,
+          payout_method: payoutMethod,
+          raw_response: vpRes.data,
+        })
+        .select("*")
+        .single();
+
+      if (convInsertErr) {
+        console.error("[A2C convert] DB conversion insert failed:", convInsertErr);
+        return jsonResponse(
+          { success: false, message: "Could not record conversion" },
+          500,
+        );
+      }
+
+      // ─── Payout routing ──────────────────────────────────────────
+      let payoutInfo: Record<string, unknown> | null = null;
+      let payoutFallbackReason: string | null = null;
+      let walletCredited = false;
+      let finalTxStatus: "success" | "processing" | "failed" = "processing";
+
+      if (txStatus === "success" && computedCredit > 0) {
+        if (payoutMethod === "bank") {
+          // Try bank payout first
+          const attempt = await attemptBankPayout({
+            admin,
+            userId: user.id,
+            creditAmount: computedCredit,
+            beneficiaryId,
+            conversionId: convRow.id,
+            conversionReference,
+            paystackSecretKey: paystackSecretKey!,
+          });
+
+          if (attempt.ok) {
+            payoutInfo = attempt.payout as unknown as Record<string, unknown>;
+            finalTxStatus =
+              attempt.payout.status === "success" ? "success" : "processing";
+            await admin
+              .from("airtime_to_cash_conversions")
+              .update({
+                payout_reference: attempt.payout.reference,
+                payout_status: attempt.payout.status,
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", convRow.id);
+          } else {
+            // Fallback to wallet so user never loses money
+            payoutFallbackReason = attempt.reason;
+            const credit = await creditWalletForA2C(
+              admin,
+              user.id,
+              computedCredit,
+              conversionReference,
+            );
+
+            if (!credit.ok) {
+              console.error(
+                "[A2C convert] CRITICAL — bank payout failed and wallet fallback also failed:",
+                { userId: user.id, conversionId: convRow.id, reason: attempt.reason, error: credit.error },
               );
-              const selected = selectedCode === code;
-              return (
-                <button
-                  key={code}
-                  type="button"
-                  onClick={() => setSelectedCode(code)}
-                  className={`flex flex-col items-start rounded-2xl border p-3.5 text-left transition ${
-                    selected
-                      ? "border-cyan-400 bg-cyan-500/10 text-white"
-                      : "border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700"
-                  }`}
-                >
-                  <span className="text-sm font-extrabold">
-                    {info?.name || code}
-                  </span>
-                  <span className="mt-0.5 text-[11px] text-slate-400">
-                    {isLoadingBillers
-                      ? "Loading rate..."
-                      : info
-                        ? `${info.convert_percent}% payout · ${formatNgn(minAllowedAmount)}–${formatNgn(maxAllowedAmount)}`
-                        : "Check availability"}
-                  </span>
-                </button>
+              return jsonResponse(
+                {
+                  success: false,
+                  message:
+                    "Airtime converted but payout failed and wallet credit encountered an error. Contact support with reference " +
+                    conversionReference,
+                },
+                500,
               );
-            })}
-          </div>
-        )}
+            }
 
-        <div className="space-y-1.5">
-          <label className="text-xs font-semibold text-slate-300">
-            {selectedCode} Phone Number
-          </label>
-          <div className="relative">
-            <Smartphone className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
-            <input
-              type="tel"
-              inputMode="numeric"
-              maxLength={14}
-              value={phone}
-              onChange={(e) => {
-                setPhone(e.target.value);
-                setSessionState(null);
-                setOtpSent(false);
-              }}
-              placeholder={
-                selectedCode === "MTN" ? "e.g. 08031234567" : "e.g. 08021234567"
-              }
-              className={`w-full rounded-2xl border bg-slate-950 py-2.5 pl-10 pr-4 text-sm text-white outline-none ${
-                phonePrefixError
-                  ? "border-rose-500/80 focus:border-rose-400"
-                  : "border-slate-800 focus:border-cyan-400"
-              }`}
-            />
-          </div>
-          {phonePrefixError && (
-            <p
-              role="alert"
-              className="text-[11px] font-medium text-rose-400"
-            >
-              {phonePrefixError}
-            </p>
-          )}
-        </div>
-
-        {selectedCode === "MTN" ? (
-          <div className="space-y-3">
-            {!sessionState ? (
-              <>
-                <button
-                  type="button"
-                  disabled={
-                    !phone.trim() ||
-                    Boolean(phonePrefixError) ||
-                    sendOtpMutation.isPending
-                  }
-                  onClick={() => sendOtpMutation.mutate()}
-                  className="flex w-full items-center justify-center gap-2 rounded-2xl bg-slate-800 py-2.5 text-xs font-bold text-cyan-300 transition hover:bg-slate-700 disabled:opacity-45"
-                >
-                  {sendOtpMutation.isPending ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : null}
-                  {otpSent ? "Resend MTN OTP" : "Send MTN OTP"}
-                </button>
-
-                {otpSent && (
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      inputMode="numeric"
-                      value={otpCode}
-                      onChange={(e) => setOtpCode(e.target.value)}
-                      placeholder="Enter SMS OTP"
-                      className="flex-1 rounded-2xl border border-slate-800 bg-slate-950 px-3.5 py-2.5 text-sm text-white outline-none focus:border-cyan-400"
-                    />
-                    <button
-                      type="button"
-                      disabled={
-                        !otpCode.trim() ||
-                        Boolean(phonePrefixError) ||
-                        verifyOtpMutation.isPending
-                      }
-                      onClick={() => verifyOtpMutation.mutate()}
-                      className="rounded-2xl bg-gradient-to-r from-blue-600 to-cyan-600 px-4 py-2.5 text-xs font-bold text-white disabled:opacity-45"
-                    >
-                      {verifyOtpMutation.isPending ? "Verifying..." : "Verify OTP"}
-                    </button>
-                  </div>
-                )}
-              </>
-            ) : (
-              <div className="flex items-center justify-between rounded-2xl border border-emerald-500/30 bg-emerald-950/20 px-4 py-3 text-xs">
-                <div>
-                  <p className="font-bold text-emerald-300">MTN Line Verified</p>
-                  <p className="text-slate-300">
-                    Airtime balance:{" "}
-                    <strong className="text-white">
-                      {sessionState.airtime_value ||
-                        (sessionState.airtime_balance !== null &&
-                        sessionState.airtime_balance !== undefined
-                          ? formatNgn(Number(sessionState.airtime_balance))
-                          : "Available")}
-                    </strong>
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => refreshBalanceMutation.mutate()}
-                  disabled={refreshBalanceMutation.isPending}
-                  className="inline-flex items-center gap-1 rounded-xl bg-slate-900 px-3 py-1.5 font-semibold text-cyan-300 hover:bg-slate-800"
-                >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 ${
-                      refreshBalanceMutation.isPending ? "animate-spin" : ""
-                    }`}
-                  />
-                  Refresh
-                </button>
-              </div>
-            )}
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {!sessionState ? (
-              <button
-                type="button"
-                disabled={
-                  !phone.trim() ||
-                  Boolean(phonePrefixError) ||
-                  prepareAirtelMutation.isPending
-                }
-                onClick={() => prepareAirtelMutation.mutate()}
-                className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-blue-600 to-cyan-600 py-2.5 text-xs font-bold text-white transition hover:brightness-110 disabled:opacity-45"
-              >
-                {prepareAirtelMutation.isPending ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : null}
-                Continue (Send Airtel Transfer OTP)
-              </button>
-            ) : (
-              <div className="rounded-2xl border border-emerald-500/30 bg-emerald-950/20 px-4 py-3 text-xs text-emerald-200">
-                Airtel session prepared for <strong>{sessionState.phone}</strong>.
-                Enter the transfer OTP sent to your SMS and your Airtel share PIN
-                below.
-              </div>
-            )}
-
-            {Array.isArray(activeBiller?.share_pin_help) &&
-              activeBiller.share_pin_help.length > 0 && (
-                <div className="rounded-2xl border border-slate-800 bg-slate-950/80 p-3 text-xs space-y-1">
-                  <p className="flex items-center gap-1.5 font-bold text-slate-300">
-                    <Info className="h-3.5 w-3.5 text-cyan-400" />
-                    Airtel Share PIN Help
-                  </p>
-                  <ul className="list-disc pl-5 text-slate-400 space-y-0.5">
-                    {activeBiller.share_pin_help.map((step, idx) => (
-                      <li key={idx}>{step}</li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-          </div>
-        )}
-      </section>
-
-      <section className="rounded-3xl border border-slate-800/80 bg-slate-900/70 p-5 space-y-4">
-        <h2 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-          2. Convert Airtime
-        </h2>
-
-        <div className="space-y-1.5">
-          <label className="text-xs font-semibold text-slate-300">
-            Airtime Face Amount (₦)
-          </label>
-          <input
-            type="number"
-            inputMode="numeric"
-            min={minAllowedAmount}
-            max={maxAllowedAmount}
-            value={amountInput}
-            onChange={(e) => setAmountInput(e.target.value)}
-            placeholder="e.g. 1000"
-            className={`w-full rounded-2xl border bg-slate-950 px-4 py-2.5 text-sm text-white outline-none ${
-              amountValidationMessage
-                ? "border-rose-500/80 focus:border-rose-400"
-                : "border-slate-800 focus:border-cyan-400"
-            }`}
-          />
-          {amountValidationMessage ? (
-            <p
-              role="alert"
-              className="text-[11px] font-medium text-rose-400"
-            >
-              {amountValidationMessage}
-            </p>
-          ) : (
-            <p className="text-[11px] text-slate-400">
-              Allowed range: {formatNgn(minAllowedAmount)} –{" "}
-              {formatNgn(maxAllowedAmount)}
-            </p>
-          )}
-        </div>
-
-        {selectedCode === "AIRTEL" && (
-          <div className="space-y-1.5">
-            <label className="text-xs font-semibold text-slate-300">
-              Airtel Transfer OTP (from SMS)
-            </label>
-            <input
-              type="text"
-              inputMode="numeric"
-              value={otpCode}
-              onChange={(e) => setOtpCode(e.target.value)}
-              placeholder="Enter transfer OTP"
-              className="w-full rounded-2xl border border-slate-800 bg-slate-950 px-4 py-2.5 text-sm text-white outline-none focus:border-cyan-400"
-            />
-          </div>
-        )}
-
-        <div className="space-y-1.5">
-          <label className="text-xs font-semibold text-slate-300">
-            {selectedCode} Share PIN
-          </label>
-          <input
-            type="password"
-            inputMode="numeric"
-            value={sharePin}
-            onChange={(e) => setSharePin(e.target.value)}
-            placeholder="Enter network share PIN"
-            className="w-full rounded-2xl border border-slate-800 bg-slate-950 px-4 py-2.5 text-sm text-white outline-none focus:border-cyan-400"
-          />
-          <p className="text-[11px] text-cyan-300/90">
-            Note: Enter the PIN you use for {selectedCode} Airtime Share
-            {selectedCode === "MTN" ? " (MTN Share 'N' Sell)" : " (Airtel Share)"}
-            —this is the PIN required here to authorize the airtime transfer.
-          </p>
-          <p className="text-[11px] text-slate-400">
-            {selectedCode === "MTN"
-              ? "4-digit MTN Share 'N' Sell PIN (dial *321# to set or reset it), not your VevuPay PIN."
-              : "4-digit Airtel Share PIN (dial *321# → PIN Management to set or reset it), not your VevuPay PIN."}
-          </p>
-        </div>
-
-        <div className="flex items-center justify-between rounded-2xl border border-slate-800 bg-slate-950/90 px-4 py-3 text-xs">
-          <span className="text-slate-400">You receive ({ratePercent}%)</span>
-          <span className="text-base font-extrabold text-emerald-400">
-            {formatNgn(estimatedCredit)}
-          </span>
-        </div>
-
-        <p className="flex items-start gap-1.5 text-[11px] text-slate-400">
-          <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
-          Your wallet is credited only after VendPower confirms the airtime
-          transfer succeeds.
-        </p>
-
-        <button
-          type="button"
-          disabled={
-            !sessionState ||
-            !isAmountValid ||
-            Boolean(phonePrefixError) ||
-            !sharePin.trim() ||
-            (selectedCode === "AIRTEL" && !otpCode.trim()) ||
-            convertMutation.isPending
+            walletCredited = true;
+            finalTxStatus = "success";
+            await admin
+              .from("airtime_to_cash_conversions")
+              .update({
+                wallet_credited: true,
+                payout_status: "failed",
+                payout_fallback_reason: attempt.reason,
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", convRow.id);
           }
-          onClick={() => convertMutation.mutate()}
-          className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-teal-600 to-emerald-600 py-3 text-sm font-bold text-white shadow-lg shadow-emerald-500/20 transition hover:brightness-110 disabled:cursor-not-allowed disabled:opacity-45"
-        >
-          {convertMutation.isPending ? (
-            <>
-              <Loader2 className="h-4 w-4 animate-spin" />
-              Converting...
-            </>
-          ) : (
-            `Convert & Receive ${formatNgn(estimatedCredit)}`
-          )}
-        </button>
-      </section>
-    </div>
-  );
-}
+        } else {
+          // Wallet payout — existing flow
+          const credit = await creditWalletForA2C(
+            admin,
+            user.id,
+            computedCredit,
+            conversionReference,
+          );
+
+          if (!credit.ok) {
+            console.error("[A2C convert] Wallet RPC error:", credit.error);
+            return jsonResponse(
+              {
+                success: false,
+                message:
+                  "Airtime converted, but wallet credit encountered a delay. Contact support with reference " +
+                  conversionReference,
+              },
+              500,
+            );
+          }
+
+          walletCredited = true;
+          finalTxStatus = "success";
+          await admin
+            .from("airtime_to_cash_conversions")
+            .update({
+              wallet_credited: true,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", convRow.id);
+        }
+
+        // Update MTN session if applicable
+        if (billerCode === "MTN") {
+          await admin
+            .from("airtime_to_cash_sessions")
+            .update({
+              status: "completed",
+              airtime_balance:
+                vpTx.airtime_balance !== undefined && vpTx.airtime_balance !== null
+                  ? Number(vpTx.airtime_balance)
+                  : sessionRow.airtime_balance,
+              airtime_value:
+                typeof vpTx.airtime_value === "string"
+                  ? vpTx.airtime_value
+                  : sessionRow.airtime_value,
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", sessionRow.id);
+        }
+
+        // Transaction record
+        await admin.from("transactions").insert({
+          user_id: user.id,
+          type: "airtime_to_cash",
+          service: "airtime_to_cash",
+          provider: billerCode,
+          amount: computedCredit,
+          status: finalTxStatus === "success" ? "success" : "processing",
+          reference: conversionReference,
+          recipient: sessionRow.phone,
+          metadata: {
+            face_amount: faceAmount,
+            credit_amount: computedCredit,
+            convert_percent: effectivePercent,
+            biller_code: billerCode,
+            phone: sessionRow.phone,
+            payout_method: payoutMethod,
+            ...(payoutInfo
+              ? {
+                  payout_reference: payoutInfo.reference,
+                  payout_status: payoutInfo.status,
+                  payout_bank_name: payoutInfo.bank_name,
+                  payout_account_number: payoutInfo.account_number,
+                  payout_account_name: payoutInfo.account_name,
+                }
+              : {}),
+            ...(payoutFallbackReason
+              ? {
+                  payout_fallback_reason: payoutFallbackReason,
+                  wallet_credited: true,
+                }
+              : {}),
+            ...(payoutMethod === "wallet" ? { wallet_credited: true } : {}),
+          },
+        });
+      }
+
+      // ─── Response ────────────────────────────────────────────────
+      let responseMessage: string;
+      if (txStatus !== "success") {
+        responseMessage = String(
+          vpRes.data?.message ?? `Conversion status: ${txStatus}`,
+        );
+      } else if (payoutMethod === "bank" && payoutInfo) {
+        responseMessage = `₦${computedCredit.toLocaleString("en-NG", { minimumFractionDigits: 2 })} payout initiated to ${payoutInfo.bank_name} ••••${String(payoutInfo.account_number).slice(-4)}.`;
+      } else if (payoutMethod === "bank" && payoutFallbackReason) {
+        responseMessage = `Bank payout failed (${payoutFallbackReason}). ₦${computedCredit.toLocaleString("en-NG", { minimumFractionDigits: 2 })} credited to your wallet instead.`;
+      } else {
+        responseMessage = `₦${computedCredit.toLocaleString("en-NG", { minimumFractionDigits: 2 })} credited to your wallet.`;
+      }
+
+      return jsonResponse(
+        {
+          success: txStatus === "success",
+          message: responseMessage,
+          data: {
+            id: convRow.id,
+            reference: conversionReference,
+            status: txStatus,
+            biller_code: billerCode,
+            phone: sessionRow.phone,
+            face_amount: faceAmount,
+            credit_amount: computedCredit,
+            convert_percent: effectivePercent,
+            wallet_credited: walletCredited,
+            payout_method: payoutMethod,
+            payout_fallback_reason: payoutFallbackReason,
+            payout: payoutInfo,
+            airtime_balance: vpTx.airtime_balance ?? null,
+            airtime_value: vpTx.airtime_value ?? null,
+          },
+        },
+        200,
+      );
+    }
+
+    // ─── 7. POLL PAYOUT ────────────────────────────────────────────
+    if (action === "poll_payout") {
+      const reference = String(body.reference || "").trim();
+      if (!reference) {
+        return jsonResponse(
+          { success: false, message: "Payout reference is required" },
+          422,
+        );
+      }
+      if (!paystackSecretKey) {
+        return jsonResponse(
+          { success: false, message: "Payout verification not configured" },
+          500,
+        );
+      }
+
+      const { data: payoutRow } = await admin
+        .from("a2c_payouts")
+        .select("*")
+        .eq("reference", reference)
+        .eq("user_id", user.id)
+        .maybeSingle();
+
+      if (!payoutRow) {
+        return jsonResponse(
+          { success: false, message: "Payout not found" },
+          404,
+        );
+      }
+
+      // Terminal states — return as-is
+      if (
+        payoutRow.status === "success" ||
+        payoutRow.status === "failed" ||
+        payoutRow.status === "reversed"
+      ) {
+        return jsonResponse(
+          {
+            success: true,
+            data: {
+              payout: {
+                id: payoutRow.id,
+                reference: payoutRow.reference,
+                status: payoutRow.status,
+                amount: payoutRow.amount,
+                bank_name: payoutRow.bank_name,
+                account_number: payoutRow.account_number,
+                account_name: payoutRow.account_name,
+                failure_reason: payoutRow.failure_reason,
+              },
+            },
+          },
+          200,
+        );
+      }
+
+      // Verify with Paystack
+      const verifyRes = await fetch(
+        `https://api.paystack.co/transfer/verify/${encodeURIComponent(reference)}`,
+        { headers: { Authorization: `Bearer ${paystackSecretKey}` } },
+      );
+      const verifyJson = await verifyRes.json().catch(() => ({}));
+
+      if (!verifyRes.ok || !verifyJson?.status) {
+        return jsonResponse(
+          {
+            success: false,
+            message: verifyJson?.message || "Could not verify payout status",
+          },
+          502,
+        );
+      }
+
+      const remoteStatus = String(verifyJson?.data?.status || "").toLowerCase();
+      const nextStatus =
+        remoteStatus === "success"
+          ? "success"
+          : remoteStatus === "failed"
+            ? "failed"
+            : remoteStatus === "reversed"
+              ? "reversed"
+              : "pending";
+
+      const failureReason =
+        remoteStatus === "failed"
+          ? verifyJson?.data?.failures?.message || "Transfer failed"
+          : null;
+
+      await admin
+        .from("a2c_payouts")
+        .update({
+          status: nextStatus,
+          failure_reason: failureReason,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", payoutRow.id);
+
+      // Update conversion + transaction status
+      await admin
+        .from("airtime_to_cash_conversions")
+        .update({
+          payout_status: nextStatus,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", payoutRow.conversion_id);
+
+      // If failed → fallback to wallet
+      if (nextStatus === "failed") {
+        const { data: conv } = await admin
+          .from("airtime_to_cash_conversions")
+          .select("id, credit_amount, provider_reference, wallet_credited")
+          .eq("id", payoutRow.conversion_id)
+          .maybeSingle();
+
+        if (conv && !conv.wallet_credited) {
+          const credit = await creditWalletForA2C(
+            admin,
+            user.id,
+            Number(conv.credit_amount),
+            `a2c_fallback_${conv.provider_reference || conv.id}`,
+          );
+          if (credit.ok) {
+            await admin
+              .from("airtime_to_cash_conversions")
+              .update({
+                wallet_credited: true,
+                payout_fallback_reason: failureReason || "Payout failed",
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", conv.id);
+          }
+        }
+
+        // Update transaction to success (money back in wallet)
+        await admin
+          .from("transactions")
+          .update({
+            status: "success",
+            updated_at: new Date().toISOString(),
+          })
+          .eq("reference", payoutRow.conversion_id === conv?.id ? conv?.provider_reference : undefined)
+          .neq("type", "refund");
+      } else if (nextStatus === "success") {
+        await admin
+          .from("transactions")
+          .update({
+            status: "success",
+            updated_at: new Date().toISOString(),
+          })
+          .eq("reference", payoutRow.conversion_id);
+      }
+
+      return jsonResponse(
+        {
+          success: true,
+          data: {
+            payout: {
+              id: payoutRow.id,
+              reference: payoutRow.reference,
+              status: nextStatus,
+              amount: payoutRow.amount,
+              bank_name: payoutRow.bank_name,
+              account_number: payoutRow.account_number,
+              account_name: payoutRow.account_name,
+              failure_reason: failureReason,
+            },
+          },
+        },
+        200,
+      );
+    }
+
+    return jsonResponse({ success: false, message: "Unsupported action" }, 400);
+  } catch (err) {
+    console.error("airtime-to-cash function error:", err);
+    return jsonResponse(
+      { success: false, message: "Unexpected server error" },
+      500,
+    );
+  }
+});
