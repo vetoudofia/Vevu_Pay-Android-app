@@ -55,6 +55,8 @@ type ServiceFilter =
   | "epins"
   | "sms"
   | "flights"
+  | "bus"
+  | "virtual_numbers"
   | "store"
   | "cashback"
   | "referral_bonus"
@@ -71,6 +73,9 @@ const GSUBZ_CATEGORIES = new Set([
   "esim",
   "premium",
   "education",
+  "flights",
+  "bus",
+  "virtual_numbers",
 ]);
 
 const POLL_INTERVAL_MS = 12_000;
@@ -83,9 +88,11 @@ const SERVICE_FILTERS: { value: ServiceFilter; label: string }[] = [
   { value: "esim", label: "eSIM" },
   { value: "premium", label: "Premium" },
   { value: "education", label: "Exam Pins" },
+  { value: "flights", label: "Flights" },
+  { value: "bus", label: "Bus Tickets" },
+  { value: "virtual_numbers", label: "Virtual Numbers" },
   { value: "epins", label: "ePINs" },
   { value: "sms", label: "Bulk SMS" },
-  { value: "flights", label: "Flights" },
   { value: "store", label: "Store" },
   { value: "ticket_purchase", label: "Ticket Purchases" },
   { value: "ticket_refund", label: "Ticket Refunds" },
@@ -125,6 +132,8 @@ const SERVICE_LABELS: Record<string, string> = {
   epins: "ePINs",
   sms: "Bulk SMS",
   flights: "Flights",
+  bus: "Bus Tickets",
+  virtual_numbers: "Virtual Numbers",
   store: "Store",
   ticket_purchase: "Ticket Purchase",
   ticket_refund: "Ticket Refund",
@@ -335,6 +344,12 @@ function getGsubzHint(category: string | null): string {
       return "✨ Tap receipt to view activation";
     case "games":
       return "🎮 Tap receipt for delivery details";
+    case "flights":
+      return "✈️ Tap receipt to view ticket and PNR";
+    case "bus":
+      return "🚌 Tap receipt to view your booking reference";
+    case "virtual_numbers":
+      return "📱 Tap receipt to view your number and SMS codes";
     default:
       return "🧾 Tap receipt for details";
   }
@@ -343,7 +358,7 @@ function getGsubzHint(category: string | null): string {
 // ---------------------------------------------------------------------
 // Fulfilment types from gsubz-get-fulfilment
 // ---------------------------------------------------------------------
-type FulfilmentType = "codes" | "pins" | "pin" | "esim" | "token" | "message" | "none";
+type FulfilmentType = "codes" | "pins" | "pin" | "esim" | "token" | "message" | "virtual_number" | "flight" | "bus_ticket" | "none";
 
 interface FulfilmentResponse {
   ok: true;
@@ -949,11 +964,23 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
     error: string | null;
     loaded: boolean;
   }>({ loading: false, data: null, error: null, loaded: false });
+  const [numberActionBusy, setNumberActionBusy] = useState(false);
+  const [numberPollCount, setNumberPollCount] = useState(0);
+  const gsubzCategory = getGsubzCategory(tx);
+  const isVirtualNumberOrder = gsubzCategory === "virtual_numbers";
+  const isRefreshableGsubzOrder = ["gift_cards", "flights", "bus", "virtual_numbers"].includes(gsubzCategory ?? "");
 
   const fetchFulfilment = useCallback(async () => {
-    if (!tx.reference) return;
+    if (!tx.reference || fulfilment.loading) return;
     setFulfilment({ loading: true, data: null, error: null, loaded: false });
     try {
+      if (isRefreshableGsubzOrder) {
+        // Refresh the provider order before reading owner-only fulfilment.
+        // This also retrieves late tickets/codes and catches post-booking refunds.
+        await supabase.functions.invoke("gsubz-purchase", {
+          body: { action: "status", reference: tx.reference },
+        });
+      }
       const { data, error: fnErr } = await supabase.functions.invoke(
         "gsubz-get-fulfilment",
         { body: { reference: tx.reference } },
@@ -989,13 +1016,51 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
         loaded: true,
       });
     }
+  }, [tx.reference, isRefreshableGsubzOrder, fulfilment.loading]);
+
+  const manageVirtualNumber = useCallback(async (manageAction: "cancel" | "resend" | "finish") => {
+    if (!tx.reference) return;
+    setNumberActionBusy(true);
+    try {
+      const { data, error } = await supabase.functions.invoke("gsubz-purchase", {
+        body: { action: "number_manage", reference: tx.reference, manage_action: manageAction },
+      });
+      if (error || !data?.ok) throw new Error(data?.error || error?.message || "Number action failed.");
+      toast.success(manageAction === "cancel" ? "Number cancelled. Refund status updated." : manageAction === "finish" ? "Number closed." : "Another SMS requested.");
+      await fetchFulfilment();
+    } catch (error: any) {
+      toast.error(error?.message || "Unable to manage this number.");
+    } finally {
+      setNumberActionBusy(false);
+    }
+  }, [tx.reference, fetchFulfilment]);
+
+  useEffect(() => {
+    if (!isGsubz || (!isCompleted && !isVirtualNumberOrder) || !tx.reference) return;
+    if (fulfilment.loaded || fulfilment.loading) return;
+    void fetchFulfilment();
+  }, [isGsubz, isCompleted, isVirtualNumberOrder, tx.reference, fulfilment.loaded, fulfilment.loading, fetchFulfilment]);
+
+  useEffect(() => {
+    setNumberPollCount(0);
   }, [tx.reference]);
 
   useEffect(() => {
-    if (!isGsubz || !isCompleted || !tx.reference) return;
-    if (fulfilment.loaded || fulfilment.loading) return;
-    void fetchFulfilment();
-  }, [isGsubz, isCompleted, tx.reference, fulfilment.loaded, fulfilment.loading, fetchFulfilment]);
+    if (!isVirtualNumberOrder || !tx.reference || fulfilment.loading || numberPollCount >= 36) return;
+    const current = fulfilment.data?.fulfilment as any;
+    const numberType = current?.type;
+    const orderStatus = String(current?.order_status ?? "").toLowerCase();
+    const shouldPoll =
+      tx.status === "processing" ||
+      (numberType === "rental" && !["refunded", "expired", "ended"].includes(orderStatus)) ||
+      (numberType === "otp" && !["received", "refunded", "expired", "ended"].includes(orderStatus));
+    if (!shouldPoll) return;
+    const timer = window.setInterval(() => {
+      setNumberPollCount((count) => count + 1);
+      void fetchFulfilment();
+    }, 5000);
+    return () => window.clearInterval(timer);
+  }, [isVirtualNumberOrder, tx.reference, tx.status, fulfilment.loading, fulfilment.data, numberPollCount, fetchFulfilment]);
 
   // Reset fulfilment state when the receipt changes (different tx)
   useEffect(() => {
@@ -1011,9 +1076,12 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
   let singlePin: any = null;
   let token: string | null = null;
   let gsubzMessage: string | null = null;
+  let virtualNumber: any = null;
+  let flightDetails: any = null;
+  let busTicket: any = null;
   let fulfilmentType: FulfilmentType = "none";
 
-  if (isGsubz && isCompleted && fulfilment.data?.ok) {
+  if (isGsubz && (isCompleted || isVirtualNumberOrder) && fulfilment.data?.ok) {
     fulfilmentType = fulfilment.data.fulfilment_type;
     const f = fulfilment.data.fulfilment;
     if (fulfilmentType === "pins" && Array.isArray(f?.pins)) {
@@ -1028,6 +1096,12 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
       token = String(f.token);
     } else if (fulfilmentType === "message" && f?.message) {
       gsubzMessage = String(f.message);
+    } else if (fulfilmentType === "virtual_number" && f) {
+      virtualNumber = f;
+    } else if (fulfilmentType === "flight" && f) {
+      flightDetails = f;
+    } else if (fulfilmentType === "bus_ticket" && f) {
+      busTicket = f;
     }
   } else if (!isGsubz && isCompleted) {
     // Non-GSUBZ: existing metadata path
@@ -1040,7 +1114,7 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
   }
 
   const hasSensitiveData =
-    pins.length > 0 || codes.length > 0 || Boolean(esim) || Boolean(singlePin) || Boolean(token);
+    pins.length > 0 || codes.length > 0 || Boolean(esim) || Boolean(singlePin) || Boolean(token) || Boolean(virtualNumber) || Boolean(flightDetails) || Boolean(busTicket);
 
   const statusConfig = {
     success: {
@@ -1355,7 +1429,7 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
           {/* ------------------------------------------------------------------ */}
           {/* GSUBZ fulfilment section — fetched via gsubz-get-fulfilment       */}
           {/* ------------------------------------------------------------------ */}
-          {isGsubz && isCompleted && (
+          {isGsubz && (isCompleted || isVirtualNumberOrder) && (
             <>
               {fulfilment.loading && (
                 <div className="flex items-center justify-center gap-2 rounded-2xl border border-slate-800 bg-slate-900/90 p-4 text-xs text-slate-400">
@@ -1573,6 +1647,59 @@ function ReceiptModal({ tx, onClose }: { tx: Tx; onClose: () => void }) {
                           <Copy className="h-3.5 w-3.5 text-slate-400" />
                         </button>
                       </div>
+                    </div>
+                  )}
+
+                  {/* Virtual number — assigned phone appears before its SMS arrives. */}
+                  {isVirtualNumberOrder && !virtualNumber && (
+                    <div className="rounded-2xl border border-cyan-500/30 bg-cyan-500/10 p-4">
+                      <p className="text-xs text-cyan-100">Your virtual number is still being assigned or checked.</p>
+                      <button type="button" onClick={() => void fetchFulfilment()} disabled={fulfilment.loading} className="mt-2 inline-flex items-center gap-1 rounded-lg bg-cyan-500/15 px-3 py-2 text-[11px] font-semibold text-cyan-200 disabled:opacity-50"><RefreshCw className={`h-3 w-3 ${fulfilment.loading ? "animate-spin" : ""}`} /> Check number and SMS</button>
+                    </div>
+                  )}
+                  {virtualNumber && (
+                    <div className="space-y-3 rounded-2xl border border-cyan-500/30 bg-cyan-500/10 p-4">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs font-bold uppercase tracking-wider text-cyan-300">Your virtual number</p>
+                        <button type="button" onClick={() => void fetchFulfilment()} disabled={fulfilment.loading} className="inline-flex items-center gap-1 rounded-lg bg-cyan-500/15 px-2 py-1 text-[10px] font-semibold text-cyan-200 disabled:opacity-50"><RefreshCw className={`h-3 w-3 ${fulfilment.loading ? "animate-spin" : ""}`} /> Refresh SMS</button>
+                      </div>
+                      <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900 p-3">
+                        <div className="min-w-0"><p className="text-[10px] text-slate-400">{virtualNumber.country || "Country"} · {virtualNumber.service || "SMS service"}</p><p className="break-all font-mono text-lg font-bold text-white">{virtualNumber.phone}</p></div>
+                        <button type="button" onClick={() => void copyToClipboard(String(virtualNumber.phone), "Phone number")} className="shrink-0 rounded-lg bg-slate-800 p-2" aria-label="Copy virtual number"><Copy className="h-4 w-4 text-slate-300" /></button>
+                      </div>
+                      {virtualNumber.expires_at && <p className="text-[11px] text-slate-400">Expires: {new Date(virtualNumber.expires_at).toLocaleString()}</p>}
+                      {Array.isArray(virtualNumber.messages) && virtualNumber.messages.length > 0 ? <div className="space-y-2"><p className="text-xs font-bold text-cyan-200">Received SMS ({virtualNumber.messages.length})</p>{virtualNumber.messages.map((message: any, index: number) => <div key={index} className="rounded-xl border border-slate-800 bg-slate-900 p-3"><div className="flex items-center justify-between gap-2"><span className="font-mono text-xl font-extrabold tracking-widest text-white">{message.code || "Message"}</span>{message.code && <button type="button" onClick={() => void copyToClipboard(String(message.code), "SMS code")} className="rounded-lg bg-slate-800 p-2"><Copy className="h-3.5 w-3.5 text-slate-300" /></button>}</div>{message.from && <p className="mt-1 text-[10px] text-slate-400">From: {message.from}</p>}{message.text && <p className="mt-1 text-xs text-slate-300">{message.text}</p>}{message.received_at && <p className="mt-1 text-[10px] text-slate-500">{new Date(message.received_at).toLocaleString()}</p>}</div>)}</div> : <p className="text-xs text-slate-300">Your number is ready. Waiting for an incoming SMS code. Tap Refresh SMS to check again.</p>}
+                      <div className="flex flex-wrap gap-2 border-t border-cyan-500/20 pt-3">
+                        {virtualNumber.type === "otp" && <button type="button" disabled={numberActionBusy} onClick={() => void manageVirtualNumber("resend")} className="rounded-lg border border-cyan-400/30 px-3 py-2 text-[11px] font-semibold text-cyan-200 disabled:opacity-50">Request another SMS</button>}
+                        {virtualNumber.type === "otp" && Array.isArray(virtualNumber.messages) && virtualNumber.messages.length > 0 && <button type="button" disabled={numberActionBusy} onClick={() => void manageVirtualNumber("finish")} className="rounded-lg border border-cyan-400/30 px-3 py-2 text-[11px] font-semibold text-cyan-200 disabled:opacity-50">Finish number</button>}
+                        {virtualNumber.can_cancel === true && <button type="button" disabled={numberActionBusy} onClick={() => void manageVirtualNumber("cancel")} className="rounded-lg border border-red-400/30 px-3 py-2 text-[11px] font-semibold text-red-300 disabled:opacity-50">Cancel number</button>}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Flight ticket and PNR */}
+                  {flightDetails && (
+                    <div className="space-y-3 rounded-2xl border border-sky-500/30 bg-sky-500/10 p-4">
+                      <p className="text-xs font-bold uppercase tracking-wider text-sky-300">Flight ticket</p>
+                      {flightDetails.pnr && <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900 p-3"><div><p className="text-[10px] text-slate-400">Booking reference (PNR)</p><p className="font-mono text-lg font-extrabold text-white">{flightDetails.pnr}</p></div><button type="button" onClick={() => void copyToClipboard(String(flightDetails.pnr), "PNR")} className="rounded-lg bg-slate-800 p-2"><Copy className="h-4 w-4 text-slate-300" /></button></div>}
+                      <p className="text-xs text-slate-300">{flightDetails.airline || "Airline"} · {flightDetails.origin || ""} → {flightDetails.destination || ""}</p>
+                      {Array.isArray(flightDetails.tickets) && flightDetails.tickets.map((ticket: any, index: number) => <div key={index} className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900 p-3 text-xs"><div><p className="font-semibold text-white">{ticket.name || `Passenger ${index + 1}`}</p><p className="text-slate-400">E-ticket: {ticket.ticketNumber || "Pending"}</p></div>{ticket.ticketNumber && <button type="button" onClick={() => void copyToClipboard(String(ticket.ticketNumber), "Ticket number")} className="rounded-lg bg-slate-800 p-2"><Copy className="h-3.5 w-3.5 text-slate-300" /></button>}</div>)}
+                      {Array.isArray(flightDetails.journeys) && flightDetails.journeys.map((journey: any, index: number) => <p key={index} className="text-[11px] text-slate-400">{journey.from} → {journey.to} · {journey.flightNumber} · {journey.departsAt ? new Date(journey.departsAt).toLocaleString() : ""}</p>)}
+                    </div>
+                  )}
+
+                  {/* Bus booking reference */}
+                  {busTicket && (
+                    <div className="space-y-2 rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-4">
+                      <p className="text-xs font-bold uppercase tracking-wider text-emerald-300">Bus ticket</p>
+                      <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900 p-3"><div><p className="text-[10px] text-slate-400">Booking reference</p><p className="font-mono text-lg font-extrabold text-white">{busTicket.booking_reference}</p></div><button type="button" onClick={() => void copyToClipboard(String(busTicket.booking_reference), "Booking reference")} className="rounded-lg bg-slate-800 p-2"><Copy className="h-4 w-4 text-slate-300" /></button></div>
+                      <p className="text-xs text-slate-300">{busTicket.company || "Bus company"} · {busTicket.bus || "Bus"}</p>
+                      <p className="text-xs text-slate-300">{busTicket.route || "Route"} · {busTicket.departure_date || ""} {busTicket.departure_time || ""}</p>
+                      {busTicket.departure_terminal && <p className="text-[11px] text-slate-400">Departure: {busTicket.departure_terminal}</p>}
+                      {busTicket.boarding_address && <p className="text-[11px] text-slate-400">Boarding: {busTicket.boarding_address}</p>}
+                      {Array.isArray(busTicket.seats) && busTicket.seats.length > 0 && <p className="text-[11px] text-slate-400">Seats: {busTicket.seats.join(", ")}</p>}
+                      {busTicket.boarding_map && <a href={String(busTicket.boarding_map)} target="_blank" rel="noreferrer" className="inline-flex text-[11px] font-semibold text-emerald-300 underline">Open boarding location map</a>}
+                      <p className="text-[10px] text-slate-500">Present this booking reference at the terminal.</p>
                     </div>
                   )}
 
