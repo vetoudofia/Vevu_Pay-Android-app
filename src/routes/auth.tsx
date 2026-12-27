@@ -895,7 +895,11 @@ function AuthPage() {
         credential_token: creds.credentialToken,
       });
       if (!res.success || !res.token_hash) {
-        if (/expired|disabled|unrecognized|invalid/i.test(res.error || '')) {
+        if (
+          /expired|disabled|unrecognized|invalid|revoked|not enabled/i.test(
+            res.error || ''
+          )
+        ) {
           await clearBiometricCredential();
           setBiometricReady(false);
         }
