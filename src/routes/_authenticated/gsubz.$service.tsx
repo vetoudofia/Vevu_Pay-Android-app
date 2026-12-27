@@ -20,6 +20,7 @@ import {
   hashCanonicalPayload,
   signTransactionMessage,
 } from "@/lib/device-biometrics";
+import { clearBiometricCredential } from "@/lib/biometrics";
 
 type GsubzService = "games" | "gift_cards" | "esim" | "education";
 
@@ -284,7 +285,7 @@ function PurchaseGsubzPage() {
       if (!status.enabled) {
         setBiometricAvailable(false);
         setBiometricReason(
-          status.reason ?? "Purchase biometrics are not enabled for this device.",
+          status.reason ?? "Biometrics are off for this session/account.",
         );
         return;
       }
@@ -413,11 +414,11 @@ function PurchaseGsubzPage() {
     if (!status.enabled) {
       setBiometricAvailable(false);
       setBiometricReason(
-        status.reason ?? "Purchase biometrics are not enabled for this device.",
+        status.reason ?? "Biometrics are not enabled for this device.",
       );
       setBiometricError(
         status.reason ??
-          "Purchase biometrics are not enabled for this device. Use your Transaction PIN.",
+          "Biometrics are not enabled for this device. Use your Transaction PIN.",
       );
       return;
     }
@@ -469,9 +470,15 @@ function PurchaseGsubzPage() {
       );
 
       if (
-        cleanMsg.toLowerCase().includes("biometric") ||
-        cleanMsg.toLowerCase().includes("authorization")
+        /biometric|disabled|revoked|attestation|not enabled|authorization/i.test(
+          cleanMsg,
+        )
       ) {
+        if (/expired|disabled|unrecognized|invalid|revoked|not enabled|attestation/i.test(cleanMsg)) {
+          await clearBiometricCredential();
+          setBiometricAvailable(false);
+          setBiometricReason(cleanMsg);
+        }
         setBiometricError(cleanMsg);
         return;
       }
@@ -481,7 +488,13 @@ function PurchaseGsubzPage() {
       setPinContext(null);
       setApiError(cleanMsg);
     } catch (err: any) {
-      setBiometricError(getCleanErrorMessage(err));
+      const cleanMsg = getCleanErrorMessage(err);
+      if (/expired|disabled|unrecognized|invalid|revoked|not enabled|attestation/i.test(cleanMsg)) {
+        await clearBiometricCredential();
+        setBiometricAvailable(false);
+        setBiometricReason(cleanMsg);
+      }
+      setBiometricError(cleanMsg);
     } finally {
       setBiometricInProgress(false);
     }
