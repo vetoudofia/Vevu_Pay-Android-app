@@ -1404,7 +1404,8 @@ function PurchasePage() {
                   <input
                     required
                     type="tel"
-                    inputMode="tel"
+                    inputMode="numeric"
+                    pattern="[0-9]*"
                     autoComplete="tel"
                     maxLength={14}
                     value={recipient}
@@ -1480,6 +1481,7 @@ function PurchasePage() {
                     required
                     type="number"
                     inputMode="numeric"
+                    pattern="[0-9]*"
                     min={cfg.minAmount}
                     max={maxAmount}
                     value={amount}
@@ -1617,7 +1619,8 @@ function PurchasePage() {
                       <input
                         required
                         type="tel"
-                        inputMode="tel"
+                        inputMode="numeric"
+                        pattern="[0-9]*"
                         autoComplete="tel"
                         maxLength={14}
                         value={recipient}
@@ -1629,8 +1632,9 @@ function PurchasePage() {
                     ) : (
                       <input
                         required
-                        type="text"
+                        type="tel"
                         inputMode="numeric"
+                        pattern="[0-9]*"
                         value={recipient}
                         onChange={(e) => handleRecipientChange(e.target.value)}
                         className="w-full p-3 bg-secondary border border-border rounded-xl text-foreground"
@@ -1783,6 +1787,7 @@ function PurchasePage() {
                         required
                         type="number"
                         inputMode="numeric"
+                        pattern="[0-9]*"
                         min={cfg.minAmount}
                         max={maxAmount > 0 ? maxAmount : undefined}
                         value={amount}
@@ -1802,8 +1807,9 @@ function PurchasePage() {
                 {key === "electricity" || key === "bet" ? (
                   <input
                     required
-                    type="text"
+                    type="tel"
                     inputMode="numeric"
+                    pattern="[0-9]*"
                     value={recipient}
                     onChange={(e) => handleRecipientChange(e.target.value)}
                     className="w-full p-3 bg-secondary border border-border rounded-xl text-foreground"
@@ -2161,8 +2167,9 @@ function PurchasePage() {
                 >
                   <input
                     ref={pinInputRef}
-                    type="text"
+                    type="tel"
                     inputMode="numeric"
+                    pattern="[0-9]*"
                     maxLength={6}
                     value={transactionPin}
                     onChange={(e) => {
