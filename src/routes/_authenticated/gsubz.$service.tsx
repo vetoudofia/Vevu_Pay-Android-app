@@ -1050,8 +1050,9 @@ function GamesFlow({
                       </select>
                     ) : (
                       <input
-                        type={req.type === "number" ? "number" : "text"}
+                        type={req.type === "number" ? "tel" : "text"}
                         inputMode={req.type === "number" ? "numeric" : "text"}
+                        pattern={req.type === "number" ? "[0-9]*" : undefined}
                         value={fields[req.field] ?? ""}
                         onChange={(e) => {
                           setFields({ ...fields, [req.field]: e.target.value });
@@ -1382,7 +1383,15 @@ function GiftCardsFlow({
               {field.options?.length ? (
                 <select value={giftFields[field.field] ?? ""} onChange={(event) => setGiftFields((current) => ({ ...current, [field.field]: event.target.value }))} className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground"><option value="">Choose {field.label}</option>{field.options.map((option) => <option key={option} value={option}>{option}</option>)}</select>
               ) : (
-                <input type={field.type === "number" ? "number" : field.type === "email" ? "email" : "text"} value={giftFields[field.field] ?? ""} onChange={(event) => setGiftFields((current) => ({ ...current, [field.field]: event.target.value }))} placeholder={field.label} className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" />
+                <input
+                  type={field.type === "number" ? "tel" : field.type === "email" ? "email" : "text"}
+                  inputMode={field.type === "number" ? "numeric" : undefined}
+                  pattern={field.type === "number" ? "[0-9]*" : undefined}
+                  value={giftFields[field.field] ?? ""}
+                  onChange={(event) => setGiftFields((current) => ({ ...current, [field.field]: event.target.value }))}
+                  placeholder={field.label}
+                  className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground"
+                />
               )}
             </div>
           ))}
@@ -1804,7 +1813,8 @@ function EducationFlow({
           <input
             required
             type="tel"
-            inputMode="tel"
+            inputMode="numeric"
+            pattern="[0-9]*"
             maxLength={14}
             value={phone}
             onChange={(e) => setPhone(e.target.value.replace(/\D/g, ""))}
@@ -2106,7 +2116,7 @@ function FlightsFlow({ onReady, busy }: { onReady: (payload: ConfirmPayload) => 
             {international && <div className="grid grid-cols-2 gap-2"><input value={passenger.passport_number ?? ""} onChange={(event) => updatePassenger(index, { passport_number: event.target.value })} placeholder="Passport number" className="rounded-xl border border-border bg-background p-2.5 text-sm text-foreground" /><input type="date" value={passenger.passport_expiry ?? ""} onChange={(event) => updatePassenger(index, { passport_expiry: event.target.value })} className="rounded-xl border border-border bg-background p-2.5 text-sm text-foreground" /></div>}
           </div>)}
         </div>
-        <div className="space-y-2 rounded-2xl border border-border bg-secondary/30 p-3"><p className="text-sm font-bold text-foreground">Contact details</p><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Email address" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /><input type="tel" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="Phone number" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /></div>
+        <div className="space-y-2 rounded-2xl border border-border bg-secondary/30 p-3"><p className="text-sm font-bold text-foreground">Contact details</p><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Email address" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /><input type="tel" inputMode="numeric" pattern="[0-9]*" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="Phone number" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /></div>
         {passengerError && <p role="alert" className="text-xs text-destructive">{passengerError}</p>}
         <button type="button" onClick={continueToPayment} disabled={busy} className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary p-3 font-bold text-primary-foreground disabled:opacity-50">{busy && <Loader2 className="h-4 w-4 animate-spin" />}Continue to secure payment</button>
       </div>}
@@ -2266,7 +2276,7 @@ function BusFlow({ onReady, busy }: { onReady: (payload: ConfirmPayload) => void
       {selectedTrip && <div className="space-y-4"><button type="button" onClick={() => { setSelectedTrip(null); setSelectedSeats([]); }} className="inline-flex items-center gap-1 text-sm font-semibold text-primary"><ArrowLeft className="h-4 w-4" /> Back to trips</button><div className="rounded-2xl border border-primary/30 bg-primary/5 p-4"><p className="text-xs font-bold uppercase text-primary">Selected trip</p><p className="mt-1 text-sm font-bold text-foreground">{selectedTrip.company} · {selectedTrip.bus}</p><p className="mt-1 text-xs text-muted-foreground">{selectedTrip.departureDate} at {selectedTrip.departureTime}</p><p className="mt-2 text-xl font-extrabold text-primary">₦{(Number(selectedTrip.pricePerSeat) * passengerCount).toLocaleString()}</p></div>
         <div className="space-y-2"><div className="flex items-center justify-between"><p className="text-sm font-bold text-foreground">Choose {passengerCount} seat{passengerCount === 1 ? "" : "s"}</p><p className="text-xs text-muted-foreground">{selectedSeats.length}/{passengerCount} selected</p></div><div className="grid grid-cols-4 gap-2">{(selectedTrip.availableSeats || []).map((seat) => <button key={seat} type="button" onClick={() => toggleSeat(Number(seat))} className={`rounded-xl border p-3 text-sm font-bold ${selectedSeats.includes(Number(seat)) ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card text-foreground"}`}>Seat {seat}</button>)}</div></div>
         <div className="space-y-3"><p className="text-sm font-bold text-foreground">Passenger details</p>{passengers.map((passenger, index) => <div key={index} className="grid grid-cols-2 gap-2 rounded-xl border border-border bg-secondary/30 p-3"><p className="col-span-2 text-xs font-bold text-primary">Passenger {index + 1} · Seat {selectedSeats[index] ?? "—"}</p><input value={passenger.first_name} onChange={(event) => setPassengers((current) => current.map((item, i) => i === index ? { ...item, first_name: event.target.value } : item))} placeholder="First name" className="rounded-xl border border-border bg-background p-2.5 text-sm text-foreground" /><input value={passenger.last_name} onChange={(event) => setPassengers((current) => current.map((item, i) => i === index ? { ...item, last_name: event.target.value } : item))} placeholder="Last name" className="rounded-xl border border-border bg-background p-2.5 text-sm text-foreground" /><select value={passenger.gender} onChange={(event) => setPassengers((current) => current.map((item, i) => i === index ? { ...item, gender: event.target.value as BusPassenger["gender"] } : item))} className="col-span-2 rounded-xl border border-border bg-background p-2.5 text-sm text-foreground"><option value="male">Male</option><option value="female">Female</option></select></div>)}</div>
-        <div className="space-y-2 rounded-2xl border border-border bg-secondary/30 p-3"><p className="text-sm font-bold text-foreground">Contact and next of kin</p><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Email address" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /><input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="Phone number" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /><input value={nextOfKinName} onChange={(event) => setNextOfKinName(event.target.value)} placeholder="Next of kin full name" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /><input value={nextOfKinPhone} onChange={(event) => setNextOfKinPhone(event.target.value)} placeholder="Next of kin phone" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /></div>
+        <div className="space-y-2 rounded-2xl border border-border bg-secondary/30 p-3"><p className="text-sm font-bold text-foreground">Contact and next of kin</p><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Email address" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /><input type="tel" inputMode="numeric" pattern="[0-9]*" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="Phone number" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /><input value={nextOfKinName} onChange={(event) => setNextOfKinName(event.target.value)} placeholder="Next of kin full name" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /><input type="tel" inputMode="numeric" pattern="[0-9]*" value={nextOfKinPhone} onChange={(event) => setNextOfKinPhone(event.target.value)} placeholder="Next of kin phone" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /></div>
         {formError && <p role="alert" className="text-xs text-destructive">{formError}</p>}
         <button type="button" onClick={continueToPayment} disabled={busy} className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary p-3 font-bold text-primary-foreground disabled:opacity-50">{busy && <Loader2 className="h-4 w-4 animate-spin" />}Continue to secure payment</button>
       </div>}
@@ -2449,8 +2459,9 @@ function AuthModal({
           >
             <input
               ref={inputRef}
-              type="text"
+              type="tel"
               inputMode="numeric"
+              pattern="[0-9]*"
               maxLength={6}
               value={pin}
               onChange={(e) => {
