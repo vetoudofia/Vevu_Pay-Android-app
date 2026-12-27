@@ -35,6 +35,7 @@ import {
   hashCanonicalPayload,
   signTransactionMessage,
 } from "@/lib/device-biometrics";
+import { clearBiometricCredential } from "@/lib/biometrics";
 
 type CouponInfo = {
   code: string;
@@ -326,33 +327,6 @@ function PurchasePage() {
   const submitInFlightRef = useRef(false);
   const attemptReferenceRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    attemptReferenceRef.current = null;
-  }, [key, providerSlug, planId, selectedCategory, amount, recipient, meterType]);
-
-  useEffect(() => {
-    planRequestId.current += 1;
-    verifyRequestId.current += 1;
-    setProviderUuid("");
-    setProviderSlug("");
-    setPlanId("");
-    setPlans([]);
-    setSelectedCategory("");
-    setPlanCategories([]);
-    setAmount("");
-    setRecipient("");
-    setMeterType("prepaid");
-    setErrorMessage(null);
-    setVerificationResult(null);
-    setIsVerified(false);
-    setSelectedCoupon("");
-    setCouponCode("");
-    setCustomCouponInput("");
-    setStep(1);
-    setShowProviderModal(false);
-    setAirtimeNetworkMenuOpen(false);
-  }, [key]);
-
   // --- PIN SETUP PROMPT & PIN MODAL STATES ---
   const [hasPin, setHasPin] = useState<boolean | null>(null);
   const [checkingPinStatus, setCheckingPinStatus] = useState(false);
@@ -378,6 +352,44 @@ function PurchasePage() {
   const [step, setStep] = useState<1 | 2>(1);
   const [showProviderModal, setShowProviderModal] = useState(false);
   const [airtimeNetworkMenuOpen, setAirtimeNetworkMenuOpen] = useState(false);
+
+  useEffect(() => {
+    attemptReferenceRef.current = null;
+  }, [
+    key,
+    providerSlug,
+    planId,
+    selectedCategory,
+    amount,
+    recipient,
+    meterType,
+    couponCode,
+    customCouponInput,
+    useCashback,
+  ]);
+
+  useEffect(() => {
+    planRequestId.current += 1;
+    verifyRequestId.current += 1;
+    setProviderUuid("");
+    setProviderSlug("");
+    setPlanId("");
+    setPlans([]);
+    setSelectedCategory("");
+    setPlanCategories([]);
+    setAmount("");
+    setRecipient("");
+    setMeterType("prepaid");
+    setErrorMessage(null);
+    setVerificationResult(null);
+    setIsVerified(false);
+    setSelectedCoupon("");
+    setCouponCode("");
+    setCustomCouponInput("");
+    setStep(1);
+    setShowProviderModal(false);
+    setAirtimeNetworkMenuOpen(false);
+  }, [key]);
 
   const closePinModal = () => {
     setPinModalOpen(false);
@@ -405,7 +417,7 @@ function PurchasePage() {
       if (!status.enabled) {
         setBiometricAvailable(false);
         setBiometricReason(
-          status.reason ?? "Transaction biometrics are off for this session/account.",
+          status.reason ?? "Biometrics are off for this session/account.",
         );
         return;
       }
@@ -1035,11 +1047,11 @@ function PurchasePage() {
       if (!status.enabled) {
         setBiometricAvailable(false);
         setBiometricReason(
-          status.reason ?? "Purchase biometrics are not enabled for this device.",
+          status.reason ?? "Biometrics are not enabled for this device.",
         );
         setBiometricError(
           status.reason ??
-            "Purchase biometrics are not enabled for this device. Use your Transaction PIN.",
+            "Biometrics are not enabled for this device. Use your Transaction PIN.",
         );
         return;
       }
@@ -1194,7 +1206,10 @@ function PurchasePage() {
           return;
         }
 
-        if (mode === "biometric" && cleanMsg.toLowerCase().includes("biometric")) {
+        if (mode === "biometric" && /biometric|disabled|revoked|attestation|not enabled/i.test(cleanMsg)) {
+          await clearBiometricCredential();
+          setBiometricAvailable(false);
+          setBiometricReason(cleanMsg);
           setBiometricError(cleanMsg);
           return;
         }
@@ -1211,6 +1226,11 @@ function PurchasePage() {
     } catch (err: any) {
       const cleanMsg = getCleanErrorMessage(err);
       if (mode === "biometric") {
+        if (/expired|disabled|unrecognized|invalid|revoked|not enabled|attestation/i.test(cleanMsg)) {
+          await clearBiometricCredential();
+          setBiometricAvailable(false);
+          setBiometricReason(cleanMsg);
+        }
         setBiometricError(cleanMsg);
       } else if (cleanMsg.toLowerCase().includes("pin")) {
         setTransactionPin("");
