@@ -219,7 +219,38 @@ const formatPlanDuration = (duration: Plan["duration"], serviceKey: ServiceKey):
   return null;
 };
 
-const normalizeRecipientKey = (value: string) => value.replace(/\s+/g, "").trim().toLowerCase();
+/**
+ * Normalizes Nigerian phone numbers into canonical 11-digit `0XXXXXXXXXX` when valid.
+ * Supports:
+ * - 07087690822 (11 digits starting with 0)
+ * - 7087690822  (10 digits starting with 7/8/9)
+ * - 2347087690822 (13 digits starting with 234)
+ * - +2349087690822 (with leading + or spaces/hyphens)
+ */
+const normalizeNigerianPhone = (input: string): string | null => {
+  const trimmed = input.trim();
+  const digits = trimmed.replace(/\D/g, "");
+
+  if (digits.length === 11 && /^0[789]\d{9}$/.test(digits)) {
+    return digits;
+  }
+  if (digits.length === 10 && /^[789]\d{9}$/.test(digits)) {
+    return `0${digits}`;
+  }
+  if (digits.length === 13 && /^234[789]\d{9}$/.test(digits)) {
+    return `0${digits.slice(3)}`;
+  }
+  return null;
+};
+
+const autoCorrectPhoneInput = (input: string): string => {
+  const normalized = normalizeNigerianPhone(input);
+  if (normalized) return normalized;
+  return input.replace(/[^\d+]/g, "");
+};
+
+const normalizeRecipientKey = (value: string) =>
+  (normalizeNigerianPhone(value) ?? value).replace(/\s+/g, "").trim().toLowerCase();
 
 const createAttemptReference = (serviceKey: string) => {
   const randomSuffix =
@@ -243,13 +274,7 @@ function buildAuthDetails(
   const network = providerSlug.toLowerCase();
 
   if (service === "airtime" || service === "data") {
-    const digits = context.recipient.replace(/\D/g, "");
-    let phone = digits;
-    if (digits.startsWith("234") && digits.length === 13) {
-      phone = "0" + digits.slice(3);
-    } else if (digits.length === 10) {
-      phone = "0" + digits;
-    }
+    const phone = normalizeNigerianPhone(context.recipient) ?? context.recipient.replace(/\D/g, "");
 
     if (service === "airtime") {
       return { recipient: phone, provider_id: network };
@@ -547,7 +572,7 @@ function PurchasePage() {
             : null;
 
         recent.push({
-          recipient: rawRecipient,
+          recipient: normalizeNigerianPhone(rawRecipient) ?? rawRecipient,
           providerSlug: slug,
           customerName:
             typeof rawCustomer === "string" && rawCustomer.trim()
@@ -581,11 +606,14 @@ function PurchasePage() {
   };
 
   const validatePhoneNumber = (phone: string) => {
-    const clean = phone.replace(/\D/g, "");
-    if (clean.length !== 11 && clean.length !== 13) return { valid: false, error: "Phone number must be 11 digits" };
-    const numberStr = clean.length === 13 ? clean.slice(3) : clean;
-    if (!numberStr.startsWith("0")) return { valid: false, error: "Phone number must start with 0" };
-    return { valid: true, cleaned: clean };
+    const normalized = normalizeNigerianPhone(phone);
+    if (!normalized) {
+      return {
+        valid: false,
+        error: "Enter a valid Nigerian number (e.g. 07087690822, 7087690822, or +2349087690822)",
+      };
+    }
+    return { valid: true, cleaned: normalized };
   };
 
   const verifyCustomer = async () => {
@@ -820,11 +848,13 @@ function PurchasePage() {
   };
 
   const handleRecipientChange = (value: string) => {
-    setRecipient(value);
-    if ((key === "airtime" || key === "data") && !providerUuid && !providerSlug) {
-      const clean = value.replace(/\D/g, "");
-      if (clean.length >= 10) {
-        const slug = detectNetworkSlug(value);
+    if (key === "airtime" || key === "data") {
+      const normalized = normalizeNigerianPhone(value);
+      const nextValue = normalized ?? value.replace(/[^\d+]/g, "");
+      setRecipient(nextValue);
+
+      if (!providerUuid && !providerSlug) {
+        const slug = detectNetworkSlug(nextValue);
         if (slug) {
           const matched = providers.find((p) => p.slug?.toLowerCase() === slug.toLowerCase());
           if (matched) {
@@ -832,11 +862,37 @@ function PurchasePage() {
           }
         }
       }
+      return;
+    }
+    setRecipient(value);
+  };
+
+  const handleRecipientBlur = () => {
+    if (key === "airtime" || key === "data") {
+      const corrected = autoCorrectPhoneInput(recipient);
+      if (corrected !== recipient) {
+        setRecipient(corrected);
+      }
+    }
+  };
+
+  const handleRecipientPaste = (e: React.ClipboardEvent<HTMLInputElement>) => {
+    if (key !== "airtime" && key !== "data") return;
+    const pasted = e.clipboardData.getData("text");
+    if (!pasted) return;
+    const normalized = normalizeNigerianPhone(pasted);
+    if (normalized) {
+      e.preventDefault();
+      handleRecipientChange(normalized);
     }
   };
 
   const handleSelectRecentRecipient = async (item: RecentRecipient) => {
-    setRecipient(item.recipient);
+    const nextRecipient =
+      key === "airtime" || key === "data"
+        ? normalizeNigerianPhone(item.recipient) ?? item.recipient
+        : item.recipient;
+    setRecipient(nextRecipient);
     if (key === "electricity" && item.meterType) {
       setMeterType(item.meterType);
     }
@@ -845,7 +901,7 @@ function PurchasePage() {
 
     const targetSlug =
       item.providerSlug ||
-      ((key === "airtime" || key === "data") ? detectNetworkSlug(item.recipient) || "" : "");
+      ((key === "airtime" || key === "data") ? detectNetworkSlug(nextRecipient) || "" : "");
 
     if (targetSlug && targetSlug.toLowerCase() !== providerSlug.toLowerCase()) {
       const matched = providers.find(
@@ -877,7 +933,7 @@ function PurchasePage() {
 
   const detectedSlug = useMemo(() => {
     if (key === "airtime" || key === "data") {
-      return detectNetworkSlug(recipient);
+      return detectNetworkSlug(normalizeNigerianPhone(recipient) ?? recipient);
     }
     return null;
   }, [recipient, key]);
@@ -1025,6 +1081,12 @@ function PurchasePage() {
       toast.error(err);
       return;
     }
+    if (key === "airtime" || key === "data") {
+      const normalized = normalizeNigerianPhone(recipient);
+      if (normalized && normalized !== recipient) {
+        setRecipient(normalized);
+      }
+    }
     const pinExists = await checkUserHasPin();
     if (pinExists === false) {
       setPinSetupPromptOpen(true);
@@ -1113,7 +1175,7 @@ function PurchasePage() {
           closePinModal();
           return;
         }
-        payload.recipient = phoneResult.cleaned || recipient.replace(/\D/g, "");
+        payload.recipient = phoneResult.cleaned;
       } else if (key === "tv") {
         payload.smartcard = recipient.replace(/\D/g, "");
       } else if (key === "electricity") {
@@ -1300,6 +1362,7 @@ function PurchasePage() {
   const selectedPlan = plans.find((p) => String(p.plan_id) === planId);
   const isPlanBasedService = key === "data" || key === "tv";
   const authBusy = loading || biometricInProgress;
+  const detectedNetworkLabel = detectNetworkName(normalizeNigerianPhone(recipient) ?? recipient);
 
   return (
     <div className="mx-auto max-w-2xl pb-24">
@@ -1404,14 +1467,15 @@ function PurchasePage() {
                   <input
                     required
                     type="tel"
-                    inputMode="numeric"
-                    pattern="[0-9]*"
+                    inputMode="tel"
                     autoComplete="tel"
-                    maxLength={14}
+                    maxLength={16}
                     value={recipient}
                     onChange={(e) => handleRecipientChange(e.target.value)}
+                    onBlur={handleRecipientBlur}
+                    onPaste={handleRecipientPaste}
                     className="min-w-0 flex-1 bg-transparent py-3 text-base font-semibold tracking-wide text-foreground outline-none placeholder:text-muted-foreground/70"
-                    placeholder="Phone number"
+                    placeholder="07087690822 or +2349087690822"
                     aria-label="Phone number"
                   />
                 </div>
@@ -1421,19 +1485,19 @@ function PurchasePage() {
 
               <div className="flex items-center justify-between border-t border-border pt-2 text-xs">
                 <span className="text-muted-foreground">
-                  {detectedSlug ? `Detected network: ${detectNetworkName(recipient)}` : "Your network is detected automatically"}
+                  {detectedSlug ? `Detected network: ${detectedNetworkLabel}` : "Your network is detected automatically"}
                 </span>
               </div>
 
               {detectedSlug &&
                 (isNetworkMismatch ? (
                   <div className="rounded-lg border border-destructive/20 bg-destructive/10 p-2.5 text-xs font-medium text-destructive">
-                    This number belongs to {detectNetworkName(recipient)}, not {selectedProviderName}. Please select the
+                    This number belongs to {detectedNetworkLabel}, not {selectedProviderName}. Please select the
                     detected network.
                   </div>
                 ) : (
                   <div className="rounded-lg border border-success/20 bg-success/10 p-2.5 text-xs font-medium text-success">
-                    Network verified: {detectNetworkName(recipient)}
+                    Network verified: {detectedNetworkLabel}
                   </div>
                 ))}
 
@@ -1619,14 +1683,15 @@ function PurchasePage() {
                       <input
                         required
                         type="tel"
-                        inputMode="numeric"
-                        pattern="[0-9]*"
+                        inputMode="tel"
                         autoComplete="tel"
-                        maxLength={14}
+                        maxLength={16}
                         value={recipient}
                         onChange={(e) => handleRecipientChange(e.target.value)}
+                        onBlur={handleRecipientBlur}
+                        onPaste={handleRecipientPaste}
                         className="w-full p-3 bg-secondary border border-border rounded-xl text-foreground"
-                        placeholder={`Enter ${cfg.recipientLabel.toLowerCase()}`}
+                        placeholder="07087690822 or +2349087690822"
                         aria-label={cfg.recipientLabel}
                       />
                     ) : (
@@ -1649,14 +1714,14 @@ function PurchasePage() {
                         <div className="mt-2 p-2 rounded-lg text-xs font-medium flex items-center gap-2 bg-destructive/10 text-destructive border border-destructive/20">
                           <ShieldAlert className="h-4 w-4 shrink-0" />
                           <span>
-                            This is not a valid {selectedProviderName} network. This is a {detectNetworkName(recipient)}{" "}
+                            This is not a valid {selectedProviderName} network. This is a {detectedNetworkLabel}{" "}
                             number.
                           </span>
                         </div>
                       ) : (
                         <div className="mt-2 p-2 rounded-lg text-xs font-medium flex items-center gap-2 bg-success/10 text-success border border-success/20">
                           <CheckCircle className="h-4 w-4 shrink-0" />
-                          <span>Network verified: This is a {detectNetworkName(recipient)} number.</span>
+                          <span>Network verified: This is a {detectedNetworkLabel} number.</span>
                         </div>
                       ))}
                   </div>
