@@ -45,7 +45,7 @@ export function AppShell() {
 
   return (
     <div className="vevupay-app-shell min-h-screen flex flex-col bg-background text-foreground">
-      <header className="vevupay-app-header sticky top-0 z-40 border-b border-border bg-background/80 backdrop-blur-xl">
+      <header className="vevupay-app-header sticky top-0 z-40 border-b border-border bg-background/80 pt-[env(safe-area-inset-top,0px)] backdrop-blur-xl">
         <div className="mx-auto flex max-w-4xl items-center justify-between px-4 py-3">
           <Link to="/dashboard" className="flex items-center gap-2">
             <Logo size={32} withWordmark />
