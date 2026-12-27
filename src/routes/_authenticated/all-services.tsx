@@ -11,6 +11,9 @@ import {
   PiggyBank,
   Gamepad2,
   Globe,
+  Plane,
+  BusFront,
+  Phone,
 } from "lucide-react";
 
 export const Route = createFileRoute("/_authenticated/all-services")({
@@ -19,7 +22,7 @@ export const Route = createFileRoute("/_authenticated/all-services")({
 });
 
 type PurchaseServiceKey = "airtime" | "data" | "tv" | "electricity" | "bet";
-type GsubzServiceKey = "games" | "gift_cards" | "esim" | "education";
+type GsubzServiceKey = "games" | "gift_cards" | "esim" | "education" | "flights" | "bus" | "virtual_numbers";
 
 type ServiceTile =
   | {
@@ -120,6 +123,33 @@ const categories: Array<{
         tint: "from-teal-600/30 via-sky-500/20 to-teal-950/40 border-teal-500/30 text-teal-400",
         to: "/gsubz/$service",
         service: "esim",
+      },
+      {
+        name: "Virtual Numbers",
+        icon: Phone,
+        tint: "from-cyan-600/30 via-blue-500/20 to-cyan-950/40 border-cyan-500/30 text-cyan-400",
+        to: "/gsubz/$service",
+        service: "virtual_numbers",
+      },
+    ],
+  },
+  {
+    name: "Travel",
+    icon: Plane,
+    services: [
+      {
+        name: "Flights",
+        icon: Plane,
+        tint: "from-sky-600/30 via-blue-500/20 to-sky-950/40 border-sky-500/30 text-sky-400",
+        to: "/gsubz/$service",
+        service: "flights",
+      },
+      {
+        name: "Bus Tickets",
+        icon: BusFront,
+        tint: "from-emerald-600/30 via-teal-500/20 to-emerald-950/40 border-emerald-500/30 text-emerald-400",
+        to: "/gsubz/$service",
+        service: "bus",
       },
     ],
   },
