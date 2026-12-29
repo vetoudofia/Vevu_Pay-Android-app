@@ -5,23 +5,14 @@ import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
   Loader2, AlertCircle, CheckCircle, ShieldAlert, KeyRound,
-  ArrowLeft, Search, Gamepad2, Gift, Globe, GraduationCap, Fingerprint,
-  Plane, BusFront, Phone, RefreshCw,
+  ArrowLeft, Search, Gamepad2, Gift, Globe, GraduationCap,
+  Plane, BusFront, Phone, ReceiptText,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { callEdgeFunction, supabase } from "@/lib/supabase";
 import { PageHeader } from "@/components/PageHeader";
 import { SuccessScreen } from "@/components/SuccessScreen";
 import { ErrorPopup } from "@/components/ErrorPopup";
-import {
-  buildCanonicalPurchasePayload,
-  createTransactionChallenge,
-  getDeviceId,
-  getTransactionBiometricStatus,
-  hashCanonicalPayload,
-  signTransactionMessage,
-} from "@/lib/device-biometrics";
-import { clearBiometricCredential } from "@/lib/biometrics";
 
 type GsubzService = "games" | "gift_cards" | "esim" | "education" | "flights" | "bus" | "virtual_numbers";
 
@@ -116,6 +107,28 @@ type PreviewData = {
   amount_charged_ngn: number;
 };
 
+type ParsedEdgeError = {
+  message: string;
+  code?: string;
+  status?: number;
+  rawError?: string;
+  currentAmountChargedNgn?: number;
+};
+
+const CODE_MESSAGES: Record<string, string> = {
+  CANCEL_COOLDOWN: "You can cancel this number 2 minutes after buying it. Please wait a moment and try again.",
+  NUMBER_STATE_LOCKED: "This number can no longer be modified because it is already finalized or refunded.",
+  NUMBER_ORDER_NOT_FOUND: "Number order was not found.",
+  PIN_FORMAT_INVALID: "PIN must be exactly 6 digits.",
+  INCORRECT_TRANSACTION_PIN: "Incorrect transaction PIN. Please try again.",
+  TOO_MANY_PIN_ATTEMPTS: "Too many incorrect PIN attempts. Please try again later.",
+  PIN_NOT_SET: "Set up your 6-digit transaction PIN before completing a purchase.",
+  INSUFFICIENT_WALLET_BALANCE: "Insufficient wallet balance for this purchase.",
+  ACCOUNT_NOT_VERIFIED: "Please verify your account before completing transactions.",
+  ACCOUNT_FROZEN: "Your account is currently frozen. Contact support for assistance.",
+  PRICE_CHANGED: "The price for this product has changed. Please review the updated total and confirm.",
+};
+
 const GSUBZ_CONFIG: Record<GsubzService, {
   label: string;
   blurb: string;
@@ -130,30 +143,151 @@ const GSUBZ_CONFIG: Record<GsubzService, {
   virtual_numbers: { label: "Virtual Numbers", blurb: "Get one-time SMS numbers or rent a number.", Icon: Phone },
 };
 
-const getCleanErrorMessage = (err: any): string => {
-  if (!err) return "An unknown error occurred";
-  if (typeof err === "string") {
-    try {
-      const parsed = JSON.parse(err);
-      if (parsed.error) return parsed.error;
-      if (parsed.message) return parsed.message;
-    } catch {
-      return err;
-    }
-    return err;
+const DELIVERY_NOTICE: Partial<Record<GsubzService, string>> = {
+  virtual_numbers:
+    "Your virtual number and incoming OTP codes appear in Transaction History → Receipt.",
+  gift_cards:
+    "Your gift card code and serial appear in Transaction History → Receipt after payment.",
+  education:
+    "Your exam PIN and serial appear in Transaction History → Receipt after payment.",
+  esim:
+    "Your eSIM QR code and activation details appear in Transaction History → Receipt after payment.",
+  flights:
+    "Your flight PNR and ticket details appear in Transaction History → Receipt after booking.",
+  bus:
+    "Your bus booking reference and seat ticket appear in Transaction History → Receipt after booking.",
+};
+
+function parseJsonObjectFromText(raw: string): Record<string, any> | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object") return parsed;
+  } catch {
+    // ignore
   }
-  let msg = err.message || err.toString() || "An unknown error occurred";
-  const jsonMatch = msg.match(/\{[\s\S]*\}/);
-  if (jsonMatch) {
+  const match = trimmed.match(/\{[\s\S]*\}/);
+  if (match) {
     try {
-      const parsed = JSON.parse(jsonMatch[0]);
-      if (parsed.error) return parsed.error;
-      if (parsed.message) return parsed.message;
+      const parsed = JSON.parse(match[0]);
+      if (parsed && typeof parsed === "object") return parsed;
     } catch {
       // ignore
     }
   }
-  return msg.replace(/^Server error: \d+ - /, "");
+  return null;
+}
+
+async function extractEdgeError(err: any, fallback = "An unknown error occurred"): Promise<ParsedEdgeError> {
+  if (!err) return { message: fallback };
+
+  if (typeof err === "string") {
+    const parsed = parseJsonObjectFromText(err);
+    const code = typeof parsed?.code === "string" ? parsed.code : undefined;
+    const message =
+      (typeof parsed?.message === "string" && parsed.message.trim()) ||
+      (typeof parsed?.error === "string" && parsed.error.trim()) ||
+      (code && CODE_MESSAGES[code]) ||
+      err;
+    return {
+      message,
+      code,
+      rawError: typeof parsed?.raw_error === "string" ? parsed.raw_error : undefined,
+      currentAmountChargedNgn:
+        typeof parsed?.current_amount_charged_ngn === "number"
+          ? parsed.current_amount_charged_ngn
+          : undefined,
+    };
+  }
+
+  const context = err?.context;
+  if (context && typeof context === "object" && typeof context.clone === "function") {
+    const status = typeof context.status === "number" ? context.status : undefined;
+    try {
+      const text = await context.clone().text();
+      const parsed = parseJsonObjectFromText(text);
+      if (parsed) {
+        const code = typeof parsed.code === "string" ? parsed.code : undefined;
+        const message =
+          (typeof parsed.message === "string" && parsed.message.trim()) ||
+          (typeof parsed.error === "string" && parsed.error.trim()) ||
+          (code && CODE_MESSAGES[code]) ||
+          fallback;
+        return {
+          message,
+          code,
+          status,
+          rawError: typeof parsed.raw_error === "string" ? parsed.raw_error : undefined,
+          currentAmountChargedNgn:
+            typeof parsed.current_amount_charged_ngn === "number"
+              ? parsed.current_amount_charged_ngn
+              : undefined,
+        };
+      }
+      if (text.trim()) {
+        return { message: text.trim(), status };
+      }
+    } catch {
+      // Fall through to message parsing
+    }
+  }
+
+  const msg = String(err?.message || err?.toString?.() || fallback);
+  const parsed = parseJsonObjectFromText(msg);
+  if (parsed) {
+    const code = typeof parsed.code === "string" ? parsed.code : undefined;
+    const message =
+      (typeof parsed.message === "string" && parsed.message.trim()) ||
+      (typeof parsed.error === "string" && parsed.error.trim()) ||
+      (code && CODE_MESSAGES[code]) ||
+      fallback;
+    return {
+      message,
+      code,
+      status: typeof err?.status === "number" ? err.status : undefined,
+      rawError: typeof parsed.raw_error === "string" ? parsed.raw_error : undefined,
+      currentAmountChargedNgn:
+        typeof parsed.current_amount_charged_ngn === "number"
+          ? parsed.current_amount_charged_ngn
+          : undefined,
+    };
+  }
+
+  const cleaned = msg.replace(/^Server error: \d+ - /, "");
+  return {
+    message: CODE_MESSAGES[cleaned] || cleaned || fallback,
+    code: CODE_MESSAGES[cleaned] ? cleaned : undefined,
+    status: typeof err?.status === "number" ? err.status : undefined,
+  };
+}
+
+const getCleanErrorMessage = (err: any): string => {
+  if (!err) return "An unknown error occurred";
+  if (typeof err === "string") {
+    const parsed = parseJsonObjectFromText(err);
+    const code = typeof parsed?.code === "string" ? parsed.code : undefined;
+    return (
+      (typeof parsed?.message === "string" && parsed.message.trim()) ||
+      (typeof parsed?.error === "string" && parsed.error.trim()) ||
+      (code && CODE_MESSAGES[code]) ||
+      CODE_MESSAGES[err] ||
+      err
+    );
+  }
+  const msg = String(err.message || err.toString() || "An unknown error occurred");
+  const parsed = parseJsonObjectFromText(msg);
+  if (parsed) {
+    const code = typeof parsed.code === "string" ? parsed.code : undefined;
+    return (
+      (typeof parsed.message === "string" && parsed.message.trim()) ||
+      (typeof parsed.error === "string" && parsed.error.trim()) ||
+      (code && CODE_MESSAGES[code]) ||
+      msg
+    );
+  }
+  const cleaned = msg.replace(/^Server error: \d+ - /, "");
+  return CODE_MESSAGES[cleaned] || cleaned;
 };
 
 const createReference = (category: string) => {
@@ -188,10 +322,12 @@ async function callCatalogue(params: Record<string, string>): Promise<any> {
   });
 
   if (!res.ok) {
-    const errBody = await res.json().catch(() => ({}));
+    const text = await res.text().catch(() => "");
+    const errBody = parseJsonObjectFromText(text) ?? {};
     throw new Error(
-      (errBody as any)?.error ||
       (errBody as any)?.message ||
+      (errBody as any)?.error ||
+      text.trim() ||
       `Request failed (${res.status})`,
     );
   }
@@ -213,82 +349,12 @@ async function callCataloguePost(body: Record<string, unknown>): Promise<any> {
     },
     body: JSON.stringify(body),
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(data?.error || data?.message || `Request failed (${res.status})`);
+  const text = await res.text().catch(() => "");
+  const data = parseJsonObjectFromText(text) ?? {};
+  if (!res.ok) {
+    throw new Error(data?.message || data?.error || text.trim() || `Request failed (${res.status})`);
+  }
   return data;
-}
-
-// Builds the same `details` object the backend computes for
-// canonicalPurchaseAuthorizationPayload — must match key order exactly.
-function buildAuthDetails(
-  category: string,
-  body: Record<string, unknown>,
-): Record<string, unknown> {
-  const customerInput =
-    body.customer_input && typeof body.customer_input === "object"
-      ? (body.customer_input as Record<string, unknown>)
-      : {};
-
-  if (category === "games") {
-    return {
-      category,
-      gameID: String(body.gameID ?? body.game_id ?? "").trim(),
-      productID: String(body.productID ?? body.product_id ?? "").trim(),
-      ...customerInput,
-    };
-  }
-  if (category === "gift_cards") {
-    return {
-      category,
-      brandID: String(body.brandID ?? body.brand_id ?? "").trim(),
-      productID: String(body.productID ?? body.product_id ?? "").trim(),
-      ...customerInput,
-    };
-  }
-  if (category === "esim") {
-    return {
-      category,
-      locationCode: String(body.locationCode ?? body.location_code ?? "").trim(),
-      packageCode: String(body.packageCode ?? body.package_code ?? "").trim(),
-    };
-  }
-  if (category === "education" || category === "premium") {
-    return {
-      category,
-      serviceID: String(body.serviceID ?? body.service_id ?? "").trim().toLowerCase(),
-      plan: String(body.plan ?? "").trim(),
-      phone: String(body.phone ?? customerInput.phone ?? "").trim(),
-    };
-  }
-  if (category === "flights") {
-    return {
-      category,
-      searchID: String(body.searchID ?? "").trim(),
-      token: String(body.token ?? "").trim(),
-      passengers: Array.isArray(body.passengers) ? body.passengers : [],
-      contact: body.contact && typeof body.contact === "object" ? body.contact : {},
-    };
-  }
-  if (category === "bus") {
-    return {
-      category,
-      token: String(body.token ?? "").trim(),
-      seats: Array.isArray(body.seats) ? body.seats : [],
-      passengers: Array.isArray(body.passengers) ? body.passengers : [],
-      contact: body.contact && typeof body.contact === "object" ? body.contact : {},
-    };
-  }
-  if (category === "virtual_numbers") {
-    return {
-      category,
-      countryID: String(body.countryID ?? "").trim(),
-      serviceCode: String(body.serviceCode ?? "").trim(),
-      type: String(body.type ?? "otp").trim(),
-      hours: body.hours == null ? "" : String(body.hours),
-      autoRenew: body.autoRenew === true,
-    };
-  }
-  return { category };
 }
 
 export const Route = createFileRoute("/_authenticated/gsubz/$service")({
@@ -300,6 +366,7 @@ function PurchaseGsubzPage() {
   const { service } = Route.useParams();
   const key = service as GsubzService;
   const cfg = GSUBZ_CONFIG[key];
+  const deliveryNotice = DELIVERY_NOTICE[key];
   const { user } = useAuth();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -312,10 +379,6 @@ function PurchaseGsubzPage() {
   const [showPin, setShowPin] = useState(false);
   const [pin, setPin] = useState("");
   const [pinError, setPinError] = useState<string | null>(null);
-  const [biometricError, setBiometricError] = useState<string | null>(null);
-  const [biometricReason, setBiometricReason] = useState<string | null>(null);
-  const [biometricInProgress, setBiometricInProgress] = useState(false);
-  const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [showSuccess, setShowSuccess] = useState(false);
   const [successAmount, setSuccessAmount] = useState(0);
@@ -329,44 +392,10 @@ function PurchaseGsubzPage() {
     setShowPin(false);
     setPin("");
     setPinError(null);
-    setBiometricError(null);
-    setBiometricReason(null);
-    setBiometricInProgress(false);
-    setBiometricAvailable(false);
     setApiError(null);
     setShowSuccess(false);
     setPinSetupPromptOpen(false);
   }, [key]);
-
-  useEffect(() => {
-    if (!showPin) return;
-
-    let cancelled = false;
-    setBiometricAvailable(false);
-    setBiometricReason(null);
-    setBiometricError(null);
-    setBiometricInProgress(false);
-
-    (async () => {
-      const status = await getTransactionBiometricStatus();
-      console.info("[Biometric] gsubz modal status", status);
-      if (cancelled) return;
-
-      if (!status.enabled) {
-        setBiometricAvailable(false);
-        setBiometricReason(
-          status.reason ?? "Biometrics are off for this session/account.",
-        );
-        return;
-      }
-
-      setBiometricAvailable(true);
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [showPin]);
 
   const checkHasPin = async (): Promise<boolean> => {
     try {
@@ -396,7 +425,7 @@ function PurchaseGsubzPage() {
       });
 
       if (!preview?.ok || !preview?.preview || !preview?.amount_charged_ngn) {
-        throw new Error(preview?.error || "Could not fetch current price");
+        throw new Error(preview?.message || preview?.error || "Could not fetch current price");
       }
 
       setPinContext({
@@ -406,23 +435,20 @@ function PurchaseGsubzPage() {
       });
       setPin("");
       setPinError(null);
-      setBiometricError(null);
-      setBiometricReason(null);
       setShowPin(true);
     } catch (err: any) {
-      setApiError(getCleanErrorMessage(err));
+      const parsed = await extractEdgeError(err, "Could not prepare purchase.");
+      setApiError(parsed.message);
     } finally {
       setPreparingPin(false);
     }
   };
 
-  const finalizeSuccess = (amount: number) => {
-    toast.success("Purchase successful!");
+  const finalizeSuccess = (amount: number, message?: string) => {
+    toast.success(message || "Purchase successful!");
     setSuccessAmount(amount);
     setShowPin(false);
     setPin("");
-    setBiometricError(null);
-    setBiometricReason(null);
     setPinContext(null);
     setShowSuccess(true);
     queryClient.invalidateQueries({ queryKey: ["wallet", user?.id] });
@@ -449,124 +475,96 @@ function PurchaseGsubzPage() {
       });
 
       if (res?.ok) {
-        finalizeSuccess(pinContext.preview.amount_charged_ngn);
+        if (res.status === "processing") {
+          toast.info(
+            res.message ||
+              "Your order is being processed. Check Transactions → Receipt for updates.",
+          );
+        }
+        finalizeSuccess(pinContext.preview.amount_charged_ngn, res.message);
         return;
       }
 
-      const cleanMsg = getCleanErrorMessage(
-        res?.error || res?.message || "Purchase failed",
-      );
-
-      if (cleanMsg.toLowerCase().includes("pin")) {
-        setPin("");
-        setPinError(cleanMsg);
-        return;
-      }
-
-      setShowPin(false);
-      setPin("");
-      setPinContext(null);
-      setApiError(cleanMsg);
-    } catch (err: any) {
-      setShowPin(false);
-      setPin("");
-      setPinContext(null);
-      setApiError(getCleanErrorMessage(err));
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
-  const executePurchaseWithBiometric = async () => {
-    if (submitting || biometricInProgress || !pinContext || !user) return;
-
-    const status = await getTransactionBiometricStatus();
-    if (!status.enabled) {
-      setBiometricAvailable(false);
-      setBiometricReason(
-        status.reason ?? "Biometrics are not enabled for this device.",
-      );
-      setBiometricError(
-        status.reason ??
-          "Biometrics are not enabled for this device. Use your Transaction PIN.",
-      );
-      return;
-    }
-
-    setBiometricInProgress(true);
-    setBiometricError(null);
-
-    try {
-      const category = pinContext.payload.category;
-      const amount = pinContext.preview.amount_charged_ngn;
-      const details = buildAuthDetails(category, pinContext.payload.body);
-
-      const canonical = buildCanonicalPurchasePayload({
-        userId: user.id,
-        service: category,
-        reference: pinContext.reference,
-        grossAmount: amount,
-        details,
-      });
-      const payloadHash = await hashCanonicalPayload(canonical);
-
-      const challenge = await createTransactionChallenge({
-        reference: pinContext.reference,
-        payloadHash,
-      });
-
-      const signature = await signTransactionMessage(challenge.signed_message);
-      const deviceId = getDeviceId();
-
-      const res = await callEdgeFunction<any>("gsubz-purchase", {
-        ...pinContext.payload.body,
-        category,
-        reference: pinContext.reference,
-        expected_amount_charged_ngn: amount,
-        device_id: deviceId,
-        challenge_id: challenge.challenge_id,
-        nonce: challenge.nonce,
-        signature,
-        transaction_payload_hash: payloadHash,
-      });
-
-      if (res?.ok) {
-        finalizeSuccess(amount);
-        return;
-      }
-
-      const cleanMsg = getCleanErrorMessage(
-        res?.error || res?.message || "Purchase failed",
+      const parsed = await extractEdgeError(
+        res?.message || res?.error || "Purchase failed",
+        "Purchase failed",
       );
 
       if (
-        /biometric|disabled|revoked|attestation|not enabled|authorization/i.test(
-          cleanMsg,
-        )
+        parsed.code === "PRICE_CHANGED" &&
+        typeof parsed.currentAmountChargedNgn === "number"
       ) {
-        if (/expired|disabled|unrecognized|invalid|revoked|not enabled|attestation/i.test(cleanMsg)) {
-          await clearBiometricCredential();
-          setBiometricAvailable(false);
-          setBiometricReason(cleanMsg);
-        }
-        setBiometricError(cleanMsg);
+        setPinContext((prev) =>
+          prev
+            ? {
+                ...prev,
+                preview: {
+                  ...prev.preview,
+                  amount_charged_ngn: parsed.currentAmountChargedNgn!,
+                },
+              }
+            : null,
+        );
+        setPin("");
+        setPinError(
+          `${parsed.message} Updated total: ₦${parsed.currentAmountChargedNgn.toLocaleString()}.`,
+        );
+        return;
+      }
+
+      if (
+        parsed.code?.includes("PIN") ||
+        parsed.message.toLowerCase().includes("pin")
+      ) {
+        setPin("");
+        setPinError(parsed.message);
         return;
       }
 
       setShowPin(false);
       setPin("");
       setPinContext(null);
-      setApiError(cleanMsg);
+      setApiError(parsed.message);
     } catch (err: any) {
-      const cleanMsg = getCleanErrorMessage(err);
-      if (/expired|disabled|unrecognized|invalid|revoked|not enabled|attestation/i.test(cleanMsg)) {
-        await clearBiometricCredential();
-        setBiometricAvailable(false);
-        setBiometricReason(cleanMsg);
+      const parsed = await extractEdgeError(err, "Purchase could not be completed.");
+
+      if (
+        parsed.code === "PRICE_CHANGED" &&
+        typeof parsed.currentAmountChargedNgn === "number"
+      ) {
+        setPinContext((prev) =>
+          prev
+            ? {
+                ...prev,
+                preview: {
+                  ...prev.preview,
+                  amount_charged_ngn: parsed.currentAmountChargedNgn!,
+                },
+              }
+            : null,
+        );
+        setPin("");
+        setPinError(
+          `${parsed.message} Updated total: ₦${parsed.currentAmountChargedNgn.toLocaleString()}.`,
+        );
+        return;
       }
-      setBiometricError(cleanMsg);
+
+      if (
+        parsed.code?.includes("PIN") ||
+        parsed.message.toLowerCase().includes("pin")
+      ) {
+        setPin("");
+        setPinError(parsed.message);
+        return;
+      }
+
+      setShowPin(false);
+      setPin("");
+      setPinContext(null);
+      setApiError(parsed.message);
     } finally {
-      setBiometricInProgress(false);
+      setSubmitting(false);
     }
   };
 
@@ -582,6 +580,13 @@ function PurchaseGsubzPage() {
     <div className="mx-auto max-w-2xl pb-24">
       <PageHeader eyebrow="Buy" title={cfg.label} subtitle={cfg.blurb} />
 
+      {deliveryNotice && (
+        <div className="mb-4 flex items-start gap-2.5 rounded-2xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs font-bold text-foreground">
+          <ReceiptText className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+          <span>{deliveryNotice}</span>
+        </div>
+      )}
+
       {key === "games" && <GamesFlow onReady={handleReadyForConfirm} busy={preparingPin} />}
       {key === "gift_cards" && <GiftCardsFlow onReady={handleReadyForConfirm} busy={preparingPin} />}
       {key === "esim" && <EsimFlow onReady={handleReadyForConfirm} busy={preparingPin} />}
@@ -591,27 +596,21 @@ function PurchaseGsubzPage() {
       {key === "virtual_numbers" && <VirtualNumbersFlow onReady={handleReadyForConfirm} busy={preparingPin} />}
 
       {showPin && pinContext && (
-        <AuthModal
+        <PinAuthModal
           amount={pinContext.preview.amount_charged_ngn}
           productName={pinContext.payload.summaryLabel}
           serviceLabel={cfg.label}
+          deliveryNotice={deliveryNotice}
           pin={pin}
           setPin={setPin}
           pinError={pinError}
-          biometricAvailable={biometricAvailable}
-          biometricReason={biometricReason}
-          biometricInProgress={biometricInProgress}
-          biometricError={biometricError}
           submitting={submitting}
           onPinConfirm={executePurchaseWithPin}
-          onBiometricTap={executePurchaseWithBiometric}
           onCancel={() => {
-            if (submitting || biometricInProgress) return;
+            if (submitting) return;
             setShowPin(false);
             setPin("");
             setPinError(null);
-            setBiometricError(null);
-            setBiometricReason(null);
             setPinContext(null);
           }}
           inputRef={pinInputRef}
@@ -787,7 +786,8 @@ function GamesFlow({
         setValidated({ ok: false });
       }
     } catch (err: any) {
-      setValidationError(getCleanErrorMessage(err));
+      const parsed = await extractEdgeError(err, "Could not verify player ID.");
+      setValidationError(parsed.message);
       setValidated({ ok: false });
     } finally {
       setValidating(false);
@@ -882,7 +882,7 @@ function GamesFlow({
                   {g.name}
                 </p>
                 <p className="text-[10px] font-semibold text-primary">
-                  from ₦{g.fromPrice.toLocaleString()}
+                  from ₦{Number(g.fromPrice ?? 0).toLocaleString()}
                 </p>
               </button>
             ))}
@@ -1050,9 +1050,8 @@ function GamesFlow({
                       </select>
                     ) : (
                       <input
-                        type={req.type === "number" ? "tel" : "text"}
+                        type={req.type === "number" ? "number" : "text"}
                         inputMode={req.type === "number" ? "numeric" : "text"}
-                        pattern={req.type === "number" ? "[0-9]*" : undefined}
                         value={fields[req.field] ?? ""}
                         onChange={(e) => {
                           setFields({ ...fields, [req.field]: e.target.value });
@@ -1383,15 +1382,7 @@ function GiftCardsFlow({
               {field.options?.length ? (
                 <select value={giftFields[field.field] ?? ""} onChange={(event) => setGiftFields((current) => ({ ...current, [field.field]: event.target.value }))} className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground"><option value="">Choose {field.label}</option>{field.options.map((option) => <option key={option} value={option}>{option}</option>)}</select>
               ) : (
-                <input
-                  type={field.type === "number" ? "tel" : field.type === "email" ? "email" : "text"}
-                  inputMode={field.type === "number" ? "numeric" : undefined}
-                  pattern={field.type === "number" ? "[0-9]*" : undefined}
-                  value={giftFields[field.field] ?? ""}
-                  onChange={(event) => setGiftFields((current) => ({ ...current, [field.field]: event.target.value }))}
-                  placeholder={field.label}
-                  className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground"
-                />
+                <input type={field.type === "number" ? "number" : field.type === "email" ? "email" : "text"} value={giftFields[field.field] ?? ""} onChange={(event) => setGiftFields((current) => ({ ...current, [field.field]: event.target.value }))} placeholder={field.label} className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" />
               )}
             </div>
           ))}
@@ -1813,16 +1804,15 @@ function EducationFlow({
           <input
             required
             type="tel"
-            inputMode="numeric"
-            pattern="[0-9]*"
+            inputMode="tel"
             maxLength={14}
             value={phone}
             onChange={(e) => setPhone(e.target.value.replace(/\D/g, ""))}
             className="w-full rounded-xl border border-border bg-secondary p-3 text-sm text-foreground outline-none transition focus:border-primary"
             placeholder="08031234567"
           />
-          <p className="mt-1 text-xs text-muted-foreground">
-            Your PIN will appear in Transactions after successful delivery.
+          <p className="mt-1 text-xs font-bold text-foreground">
+            Your PIN will appear in Transactions → Receipt after successful delivery.
           </p>
         </div>
 
@@ -2116,7 +2106,7 @@ function FlightsFlow({ onReady, busy }: { onReady: (payload: ConfirmPayload) => 
             {international && <div className="grid grid-cols-2 gap-2"><input value={passenger.passport_number ?? ""} onChange={(event) => updatePassenger(index, { passport_number: event.target.value })} placeholder="Passport number" className="rounded-xl border border-border bg-background p-2.5 text-sm text-foreground" /><input type="date" value={passenger.passport_expiry ?? ""} onChange={(event) => updatePassenger(index, { passport_expiry: event.target.value })} className="rounded-xl border border-border bg-background p-2.5 text-sm text-foreground" /></div>}
           </div>)}
         </div>
-        <div className="space-y-2 rounded-2xl border border-border bg-secondary/30 p-3"><p className="text-sm font-bold text-foreground">Contact details</p><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Email address" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /><input type="tel" inputMode="numeric" pattern="[0-9]*" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="Phone number" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /></div>
+        <div className="space-y-2 rounded-2xl border border-border bg-secondary/30 p-3"><p className="text-sm font-bold text-foreground">Contact details</p><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Email address" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /><input type="tel" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="Phone number" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /></div>
         {passengerError && <p role="alert" className="text-xs text-destructive">{passengerError}</p>}
         <button type="button" onClick={continueToPayment} disabled={busy} className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary p-3 font-bold text-primary-foreground disabled:opacity-50">{busy && <Loader2 className="h-4 w-4 animate-spin" />}Continue to secure payment</button>
       </div>}
@@ -2141,6 +2131,8 @@ function BusFlow({ onReady, busy }: { onReady: (payload: ConfirmPayload) => void
   const [passengerCount, setPassengerCount] = useState(1);
   const [loading, setLoading] = useState(true);
   const [loadingTerminals, setLoadingTerminals] = useState(false);
+  const [terminalsError, setTerminalsError] = useState<string | null>(null);
+  const [terminalsRetryTick, setTerminalsRetryTick] = useState(0);
   const [searching, setSearching] = useState(false);
   const [trips, setTrips] = useState<BusTrip[]>([]);
   const [selectedTrip, setSelectedTrip] = useState<BusTrip | null>(null);
@@ -2175,19 +2167,27 @@ function BusFlow({ onReady, busy }: { onReady: (payload: ConfirmPayload) => void
     if (!companyID) return;
     let cancelled = false;
     setLoadingTerminals(true);
+    setTerminalsError(null);
     setFrom(""); setTo(""); setFromTerminals([]); setToTerminals([]); setTrips([]); setSelectedTrip(null);
     (async () => {
       try {
         const data = await callCatalogue({ domain: "bus", action: "terminals", companyID });
-        if (!cancelled) setFromTerminals(Array.isArray(data?.terminals) ? data.terminals : []);
+        if (!cancelled) {
+          setFromTerminals(Array.isArray(data?.terminals) ? data.terminals : []);
+          setTerminalsError(null);
+        }
       } catch (error: any) {
-        if (!cancelled) toast.error(getCleanErrorMessage(error));
+        if (!cancelled) {
+          const msg = getCleanErrorMessage(error);
+          setTerminalsError(msg);
+          toast.error(msg);
+        }
       } finally {
         if (!cancelled) setLoadingTerminals(false);
       }
     })();
     return () => { cancelled = true; };
-  }, [companyID]);
+  }, [companyID, terminalsRetryTick]);
 
   useEffect(() => {
     if (!companyID || !from) { setToTerminals([]); setTo(""); return; }
@@ -2199,13 +2199,18 @@ function BusFlow({ onReady, busy }: { onReady: (payload: ConfirmPayload) => void
           const list = Array.isArray(data?.terminals) ? data.terminals : [];
           setToTerminals(list);
           setTo("");
+          setTerminalsError(null);
         }
       } catch (error: any) {
-        if (!cancelled) toast.error(getCleanErrorMessage(error));
+        if (!cancelled) {
+          const msg = getCleanErrorMessage(error);
+          setTerminalsError(msg);
+          toast.error(msg);
+        }
       }
     })();
     return () => { cancelled = true; };
-  }, [companyID, from]);
+  }, [companyID, from, terminalsRetryTick]);
 
   useEffect(() => {
     setPassengers(Array.from({ length: passengerCount }, () => ({ first_name: "", last_name: "", gender: "male" as const })));
@@ -2266,6 +2271,21 @@ function BusFlow({ onReady, busy }: { onReady: (payload: ConfirmPayload) => void
             <div><label className="mb-1 block text-xs font-semibold text-muted-foreground">Departure terminal</label><select value={from} onChange={(event) => setFrom(event.target.value)} disabled={loadingTerminals || !fromTerminals.length} className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground"><option value="">Choose departure</option>{fromTerminals.map((terminal) => <option key={terminal.terminalID} value={terminal.terminalID}>{terminal.name}</option>)}</select></div>
             <div><label className="mb-1 block text-xs font-semibold text-muted-foreground">Destination</label><select value={to} onChange={(event) => setTo(event.target.value)} disabled={!from || !toTerminals.length} className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground"><option value="">Choose destination</option>{toTerminals.map((terminal) => <option key={terminal.terminalID} value={terminal.terminalID}>{terminal.name}</option>)}</select></div>
           </div>
+          {terminalsError && (
+            <div
+              role="alert"
+              className="flex items-center justify-between gap-3 rounded-xl border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive"
+            >
+              <span>{terminalsError}</span>
+              <button
+                type="button"
+                onClick={() => setTerminalsRetryTick((tick) => tick + 1)}
+                className="shrink-0 rounded-lg border border-destructive/40 px-2.5 py-1 font-semibold hover:bg-destructive/10"
+              >
+                Retry
+              </button>
+            </div>
+          )}
           <div className="grid grid-cols-2 gap-2"><div><label className="mb-1 block text-xs font-semibold text-muted-foreground">Travel date</label><input type="date" min={new Date().toISOString().slice(0, 10)} value={date} onChange={(event) => setDate(event.target.value)} className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /></div><div><label className="mb-1 block text-xs font-semibold text-muted-foreground">Passengers</label><select value={passengerCount} onChange={(event) => setPassengerCount(Number(event.target.value))} className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground">{[1,2,3,4,5,6,7,8,9].map((n) => <option key={n} value={n}>{n}</option>)}</select></div></div>
         </div>
         <button type="button" onClick={searchTrips} disabled={loading || loadingTerminals || searching || !companyID || !from || !to} className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-primary p-3 font-bold text-primary-foreground disabled:opacity-50">{searching ? <Loader2 className="h-4 w-4 animate-spin" /> : <Search className="h-4 w-4" />}{searching ? "Searching buses…" : "Search buses"}</button>
@@ -2276,7 +2296,7 @@ function BusFlow({ onReady, busy }: { onReady: (payload: ConfirmPayload) => void
       {selectedTrip && <div className="space-y-4"><button type="button" onClick={() => { setSelectedTrip(null); setSelectedSeats([]); }} className="inline-flex items-center gap-1 text-sm font-semibold text-primary"><ArrowLeft className="h-4 w-4" /> Back to trips</button><div className="rounded-2xl border border-primary/30 bg-primary/5 p-4"><p className="text-xs font-bold uppercase text-primary">Selected trip</p><p className="mt-1 text-sm font-bold text-foreground">{selectedTrip.company} · {selectedTrip.bus}</p><p className="mt-1 text-xs text-muted-foreground">{selectedTrip.departureDate} at {selectedTrip.departureTime}</p><p className="mt-2 text-xl font-extrabold text-primary">₦{(Number(selectedTrip.pricePerSeat) * passengerCount).toLocaleString()}</p></div>
         <div className="space-y-2"><div className="flex items-center justify-between"><p className="text-sm font-bold text-foreground">Choose {passengerCount} seat{passengerCount === 1 ? "" : "s"}</p><p className="text-xs text-muted-foreground">{selectedSeats.length}/{passengerCount} selected</p></div><div className="grid grid-cols-4 gap-2">{(selectedTrip.availableSeats || []).map((seat) => <button key={seat} type="button" onClick={() => toggleSeat(Number(seat))} className={`rounded-xl border p-3 text-sm font-bold ${selectedSeats.includes(Number(seat)) ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card text-foreground"}`}>Seat {seat}</button>)}</div></div>
         <div className="space-y-3"><p className="text-sm font-bold text-foreground">Passenger details</p>{passengers.map((passenger, index) => <div key={index} className="grid grid-cols-2 gap-2 rounded-xl border border-border bg-secondary/30 p-3"><p className="col-span-2 text-xs font-bold text-primary">Passenger {index + 1} · Seat {selectedSeats[index] ?? "—"}</p><input value={passenger.first_name} onChange={(event) => setPassengers((current) => current.map((item, i) => i === index ? { ...item, first_name: event.target.value } : item))} placeholder="First name" className="rounded-xl border border-border bg-background p-2.5 text-sm text-foreground" /><input value={passenger.last_name} onChange={(event) => setPassengers((current) => current.map((item, i) => i === index ? { ...item, last_name: event.target.value } : item))} placeholder="Last name" className="rounded-xl border border-border bg-background p-2.5 text-sm text-foreground" /><select value={passenger.gender} onChange={(event) => setPassengers((current) => current.map((item, i) => i === index ? { ...item, gender: event.target.value as BusPassenger["gender"] } : item))} className="col-span-2 rounded-xl border border-border bg-background p-2.5 text-sm text-foreground"><option value="male">Male</option><option value="female">Female</option></select></div>)}</div>
-        <div className="space-y-2 rounded-2xl border border-border bg-secondary/30 p-3"><p className="text-sm font-bold text-foreground">Contact and next of kin</p><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Email address" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /><input type="tel" inputMode="numeric" pattern="[0-9]*" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="Phone number" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /><input value={nextOfKinName} onChange={(event) => setNextOfKinName(event.target.value)} placeholder="Next of kin full name" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /><input type="tel" inputMode="numeric" pattern="[0-9]*" value={nextOfKinPhone} onChange={(event) => setNextOfKinPhone(event.target.value)} placeholder="Next of kin phone" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /></div>
+        <div className="space-y-2 rounded-2xl border border-border bg-secondary/30 p-3"><p className="text-sm font-bold text-foreground">Contact and next of kin</p><input type="email" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Email address" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /><input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="Phone number" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /><input value={nextOfKinName} onChange={(event) => setNextOfKinName(event.target.value)} placeholder="Next of kin full name" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /><input value={nextOfKinPhone} onChange={(event) => setNextOfKinPhone(event.target.value)} placeholder="Next of kin phone" className="w-full rounded-xl border border-border bg-background p-3 text-sm text-foreground" /></div>
         {formError && <p role="alert" className="text-xs text-destructive">{formError}</p>}
         <button type="button" onClick={continueToPayment} disabled={busy} className="flex w-full items-center justify-center gap-2 rounded-xl bg-primary p-3 font-bold text-primary-foreground disabled:opacity-50">{busy && <Loader2 className="h-4 w-4 animate-spin" />}Continue to secure payment</button>
       </div>}
@@ -2368,45 +2388,52 @@ function VirtualNumbersFlow({ onReady, busy }: { onReady: (payload: ConfirmPaylo
   );
 }
 
-
-// ── Auth Modal (PIN + Biometric) ─────────────────────────────────────
-function AuthModal({
-  amount, productName, serviceLabel,
-  pin, setPin, pinError,
-  biometricAvailable, biometricReason, biometricInProgress, biometricError,
+// ── PIN Auth Modal ───────────────────────────────────────────────────
+function PinAuthModal({
+  amount,
+  productName,
+  serviceLabel,
+  deliveryNotice,
+  pin,
+  setPin,
+  pinError,
   submitting,
-  onPinConfirm, onBiometricTap, onCancel, inputRef,
+  onPinConfirm,
+  onCancel,
+  inputRef,
 }: {
   amount: number;
   productName: string;
   serviceLabel: string;
+  deliveryNotice?: string;
   pin: string;
   setPin: (v: string) => void;
   pinError: string | null;
-  biometricAvailable: boolean;
-  biometricReason: string | null;
-  biometricInProgress: boolean;
-  biometricError: string | null;
   submitting: boolean;
   onPinConfirm: () => void;
-  onBiometricTap: () => void;
   onCancel: () => void;
   inputRef: { current: HTMLInputElement | null };
 }) {
-  const busy = submitting || biometricInProgress;
-  const displayError = pinError || biometricError;
-
   return (
     <div
       role="dialog"
       aria-modal="true"
       className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4 backdrop-blur-sm"
-      onClick={() => !busy && onCancel()}
+      onClick={() => !submitting && onCancel()}
     >
       <div
-        className="w-full max-w-sm bg-card rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col"
+        className="w-full max-w-sm overflow-hidden bg-card rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
+        {deliveryNotice && (
+          <div className="flex items-start gap-2 border-b border-amber-500/40 bg-amber-500/15 px-4 py-2.5 text-left">
+            <ReceiptText className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+            <p className="text-[11px] font-extrabold leading-snug text-foreground">
+              {deliveryNotice}
+            </p>
+          </div>
+        )}
+
         <div className="p-6 text-center border-b border-border/50">
           <div className="mx-auto w-12 h-12 bg-primary/10 rounded-full flex items-center justify-center mb-3">
             <ShieldAlert className="h-6 w-6 text-primary" />
@@ -2422,46 +2449,14 @@ function AuthModal({
         </div>
 
         <div className="p-6">
-          {/* Biometric option — shown first if available */}
-          {biometricAvailable && (
-            <>
-              <button
-                type="button"
-                onClick={onBiometricTap}
-                disabled={busy}
-                className="w-full flex items-center justify-center gap-2 py-3 rounded-xl bg-primary text-primary-foreground font-bold shadow-md disabled:opacity-50 hover:bg-primary/90 transition"
-              >
-                {biometricInProgress ? (
-                  <>
-                    <Loader2 className="h-5 w-5 animate-spin" />
-                    Authenticating…
-                  </>
-                ) : (
-                  <>
-                    <Fingerprint className="h-5 w-5" />
-                    Use Fingerprint
-                  </>
-                )}
-              </button>
-
-              <div className="flex items-center gap-3 my-4">
-                <div className="h-px flex-1 bg-border" />
-                <span className="text-xs text-muted-foreground">or enter PIN</span>
-                <div className="h-px flex-1 bg-border" />
-              </div>
-            </>
-          )}
-
-          {/* PIN input */}
           <div
             className="relative flex justify-center gap-2 sm:gap-3 cursor-text"
-            onClick={() => !busy && inputRef.current?.focus()}
+            onClick={() => !submitting && inputRef.current?.focus()}
           >
             <input
               ref={inputRef}
-              type="tel"
+              type="text"
               inputMode="numeric"
-              pattern="[0-9]*"
               maxLength={6}
               value={pin}
               onChange={(e) => {
@@ -2472,10 +2467,10 @@ function AuthModal({
                 }
               }}
               className="absolute inset-0 opacity-0 cursor-pointer"
-              autoFocus={!biometricAvailable}
+              autoFocus
               aria-label="Transaction PIN"
               autoComplete="one-time-code"
-              disabled={busy}
+              disabled={submitting}
             />
             {[...Array(6)].map((_, i) => (
               <div
@@ -2486,32 +2481,26 @@ function AuthModal({
                     : pin.length > i
                     ? "border-primary/50 bg-primary/10 text-primary"
                     : "border-border bg-secondary text-foreground"
-                } ${busy ? "opacity-50" : ""}`}
+                } ${submitting ? "opacity-50" : ""}`}
               >
                 {pin.length > i ? "•" : ""}
               </div>
             ))}
           </div>
 
-          {!biometricAvailable && biometricReason && (
-            <p className="mt-3 text-center text-xs text-muted-foreground">
-              {biometricReason}
-            </p>
-          )}
-
-          {displayError && (
+          {pinError && (
             <div
               role="alert"
               className="mt-4 p-3 rounded-lg bg-destructive/10 text-destructive text-sm text-center flex items-center justify-center gap-2"
             >
-              <AlertCircle className="h-4 w-4 shrink-0" /> {displayError}
+              <AlertCircle className="h-4 w-4 shrink-0" /> {pinError}
             </div>
           )}
 
           <div className="mt-8 flex gap-3">
             <button
               type="button"
-              disabled={busy}
+              disabled={submitting}
               onClick={onCancel}
               className="flex-1 py-3 rounded-xl bg-secondary text-foreground font-semibold hover:bg-secondary/80 disabled:opacity-50"
             >
@@ -2520,7 +2509,7 @@ function AuthModal({
             <button
               type="button"
               onClick={onPinConfirm}
-              disabled={busy || pin.length !== 6}
+              disabled={submitting || pin.length !== 6}
               className="flex-[2] py-3 rounded-xl bg-primary text-primary-foreground font-bold shadow-md disabled:opacity-50 flex items-center justify-center gap-2"
             >
               {submitting ? (
