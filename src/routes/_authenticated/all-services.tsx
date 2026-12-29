@@ -1,3 +1,4 @@
+// src/routes/_authenticated/all-services.tsx
 import { createFileRoute, Link } from "@tanstack/react-router";
 import {
   CreditCard,
@@ -12,7 +13,7 @@ import {
   Gamepad2,
   Globe,
   Plane,
-  BusFront,
+  Bus,
   Phone,
 } from "lucide-react";
 
@@ -21,8 +22,21 @@ export const Route = createFileRoute("/_authenticated/all-services")({
   component: AllServices,
 });
 
-type PurchaseServiceKey = "airtime" | "data" | "tv" | "electricity" | "bet";
-type GsubzServiceKey = "games" | "gift_cards" | "esim" | "education" | "flights" | "bus" | "virtual_numbers";
+type PurchaseServiceKey =
+  | "airtime"
+  | "data"
+  | "tv"
+  | "electricity"
+  | "bet";
+
+type GsubzServiceKey =
+  | "games"
+  | "gift_cards"
+  | "esim"
+  | "education"
+  | "flights"
+  | "bus"
+  | "virtual_numbers";
 
 type ServiceTile =
   | {
@@ -127,7 +141,7 @@ const categories: Array<{
       {
         name: "Virtual Numbers",
         icon: Phone,
-        tint: "from-cyan-600/30 via-blue-500/20 to-cyan-950/40 border-cyan-500/30 text-cyan-400",
+        tint: "from-violet-600/30 via-purple-500/20 to-violet-950/40 border-violet-500/30 text-violet-400",
         to: "/gsubz/$service",
         service: "virtual_numbers",
       },
@@ -138,7 +152,7 @@ const categories: Array<{
     icon: Plane,
     services: [
       {
-        name: "Flights",
+        name: "Flight Booking",
         icon: Plane,
         tint: "from-sky-600/30 via-blue-500/20 to-sky-950/40 border-sky-500/30 text-sky-400",
         to: "/gsubz/$service",
@@ -146,7 +160,7 @@ const categories: Array<{
       },
       {
         name: "Bus Tickets",
-        icon: BusFront,
+        icon: Bus,
         tint: "from-emerald-600/30 via-teal-500/20 to-emerald-950/40 border-emerald-500/30 text-emerald-400",
         to: "/gsubz/$service",
         service: "bus",
@@ -181,6 +195,7 @@ const categories: Array<{
 
 function ServiceButton({ service }: { service: ServiceTile }) {
   const IconComponent = service.icon;
+
   const className = `group relative overflow-hidden rounded-2xl bg-gradient-to-br ${service.tint} border p-3 text-center transition-all duration-200 hover:-translate-y-0.5 hover:shadow-md flex flex-col items-center justify-center gap-1.5 min-h-[82px]`;
 
   const content = (
@@ -243,11 +258,15 @@ function AllServices() {
         >
           <ArrowLeft className="h-5 w-5" />
         </Link>
-        <h1 className="text-2xl font-extrabold text-white">All Services</h1>
+
+        <h1 className="text-2xl font-extrabold text-white">
+          All Services
+        </h1>
       </div>
 
       {categories.map((category) => {
         const CategoryIcon = category.icon;
+
         return (
           <section key={category.name} className="space-y-3">
             <div className="flex items-center gap-2">
@@ -256,9 +275,13 @@ function AllServices() {
                 {category.name}
               </h2>
             </div>
+
             <div className="grid grid-cols-3 gap-2.5">
               {category.services.map((service) => (
-                <ServiceButton key={service.name} service={service} />
+                <ServiceButton
+                  key={service.name}
+                  service={service}
+                />
               ))}
             </div>
           </section>
