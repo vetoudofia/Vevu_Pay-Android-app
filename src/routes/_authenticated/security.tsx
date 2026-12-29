@@ -47,7 +47,11 @@ type PinOperation = "setup" | "change" | "reset";
 type PinStep = "initial" | "otp";
 type PinFieldKey = "current" | "new" | "confirm";
 type PinOTPPurpose = "pin_change" | "pin_reset";
-type SecurityOTPPurpose = "password_change" | "password_reset" | "pin_change" | "pin_reset";
+type SecurityOTPPurpose =
+  | "password_change"
+  | "password_reset"
+  | "pin_change"
+  | "pin_reset";
 
 function sanitizeErrorMessage(raw: unknown, fallback: string): string {
   if (typeof raw === "string") {
@@ -155,11 +159,7 @@ function requireSuccess(data: any, fallback: string) {
     throw new Error(sanitizeErrorMessage(data.error || data.message, fallback));
   }
 
-  if (
-    data.success !== true &&
-    status !== "success" &&
-    status !== "ok"
-  ) {
+  if (data.success !== true && status !== "success" && status !== "ok") {
     throw new Error(sanitizeErrorMessage(data.error || data.message, fallback));
   }
 
@@ -253,7 +253,6 @@ function SecurityPage() {
   const { setupPin } = Route.useSearch();
 
   // PASSWORD STATES
-
   const [loadingPassword, setLoadingPassword] = useState(false);
   const [showChangePassword, setShowChangePassword] = useState(false);
   const [passwordMode, setPasswordMode] = useState<PasswordMode>("change");
@@ -270,7 +269,6 @@ function SecurityPage() {
   const [passwordResendSeconds, setPasswordResendSeconds] = useState(0);
 
   // TRANSACTION PIN STATES
-
   const [fetchingPin, setFetchingPin] = useState(true);
   const [hasPin, setHasPin] = useState(false);
   const [loadingPin, setLoadingPin] = useState(false);
@@ -289,7 +287,6 @@ function SecurityPage() {
   const [securityLoadError, setSecurityLoadError] = useState("");
 
   // MERGED BIOMETRICS STATES (Sign-In + Transaction Biometrics, password-only)
-
   const [bioFetching, setBioFetching] = useState(true);
   const [bioEnabled, setBioEnabled] = useState(false);
   const [bioDeviceHasKey, setBioDeviceHasKey] = useState(false);
@@ -301,7 +298,6 @@ function SecurityPage() {
   const [bioError, setBioError] = useState<string | null>(null);
 
   // COUNTDOWN TIMERS
-
   useEffect(() => {
     if (passwordResendSeconds <= 0) return;
 
@@ -310,7 +306,7 @@ function SecurityPage() {
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [passwordResendSeconds > 0]);
+  }, [passwordResendSeconds]);
 
   useEffect(() => {
     if (pinResendSeconds <= 0) return;
@@ -320,17 +316,15 @@ function SecurityPage() {
     }, 1000);
 
     return () => window.clearInterval(timer);
-  }, [pinResendSeconds > 0]);
+  }, [pinResendSeconds]);
 
   const formatCountdown = (seconds: number) => {
     const minutes = Math.floor(seconds / 60);
     const secs = seconds % 60;
-
     return `${String(minutes).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
   };
 
   // FETCH SECURITY SETTINGS
-
   useEffect(() => {
     let cancelled = false;
 
@@ -344,15 +338,8 @@ function SecurityPage() {
       setSecurityLoadError("");
 
       try {
-        const pinStatus = await invokeEdgeFunction(
-          "get-transaction-pin-status",
-          {},
-        );
-
-        requireSuccess(
-          pinStatus,
-          "Unable to retrieve transaction PIN status.",
-        );
+        const pinStatus = await invokeEdgeFunction("get-transaction-pin-status", {});
+        requireSuccess(pinStatus, "Unable to retrieve transaction PIN status.");
 
         if (typeof pinStatus.hasPin !== "boolean") {
           throw new Error("Invalid transaction PIN status response.");
@@ -376,7 +363,6 @@ function SecurityPage() {
           error,
           "Unable to load your security settings.",
         );
-
         setSecurityLoadError(message);
         toast.error(message);
       } finally {
@@ -394,7 +380,6 @@ function SecurityPage() {
   }, [user?.id, setupPin]);
 
   // FETCH MERGED BIOMETRIC SETTINGS (WITH AUTO-HEAL)
-
   useEffect(() => {
     if (!user) {
       setBioFetching(false);
@@ -448,7 +433,6 @@ function SecurityPage() {
   }, [user?.id]);
 
   // SHARED OTP VERIFICATION STEP
-
   const verifyEmailOtp = async (
     emailAddress: string,
     otpCode: string,
@@ -467,7 +451,6 @@ function SecurityPage() {
   };
 
   // PASSWORD VALIDATION
-
   const validateNewPassword = () => {
     if (newPassword.length < 8) {
       toast.error("New password must be at least 8 characters.");
@@ -484,13 +467,8 @@ function SecurityPage() {
       return false;
     }
 
-    if (
-      passwordMode === "change" &&
-      currentPassword === newPassword
-    ) {
-      toast.error(
-        "New password must be different from your current password.",
-      );
+    if (passwordMode === "change" && currentPassword === newPassword) {
+      toast.error("New password must be different from your current password.");
       return false;
     }
 
@@ -504,7 +482,6 @@ function SecurityPage() {
     }
 
     if (loadingPassword || passwordResendSeconds > 0) return;
-
     if (!validateNewPassword()) return;
 
     if (passwordMode === "change" && !currentPassword) {
@@ -516,9 +493,7 @@ function SecurityPage() {
 
     try {
       const purpose =
-        passwordMode === "change"
-          ? "password_change"
-          : "password_reset";
+        passwordMode === "change" ? "password_change" : "password_reset";
 
       const data = await invokeEdgeFunction("send-otp", {
         purpose,
@@ -544,20 +519,16 @@ function SecurityPage() {
         error,
         "Failed to send verification code.",
       );
-
       toast.error(message);
     } finally {
       setLoadingPassword(false);
     }
   };
 
-  const handleVerifyAndChangePassword = async (
-    e: React.FormEvent,
-  ) => {
+  const handleVerifyAndChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
 
     const trimmedCode = passwordOtpCode.trim();
-
     if (!/^\d{6}$/.test(trimmedCode)) {
       toast.error("Enter the six-digit verification code.");
       return;
@@ -576,30 +547,21 @@ function SecurityPage() {
     try {
       const normalizedEmail = user.email.trim().toLowerCase();
       const purpose =
-        passwordMode === "change"
-          ? "password_change"
-          : "password_reset";
+        passwordMode === "change" ? "password_change" : "password_reset";
 
       await verifyEmailOtp(normalizedEmail, trimmedCode, purpose);
 
       if (passwordMode === "change") {
-        const changeData = await invokeEdgeFunction(
-          "secure-password-change",
-          {
-            email: normalizedEmail,
-            currentPassword,
-            newPassword,
-            otpCode: trimmedCode,
-          },
-        );
+        const changeData = await invokeEdgeFunction("secure-password-change", {
+          email: normalizedEmail,
+          currentPassword,
+          newPassword,
+          otpCode: trimmedCode,
+        });
 
         requireSuccess(changeData, "Password change failed.");
-
         toast.success(
-          sanitizeErrorMessage(
-            changeData.message,
-            "Password changed successfully!",
-          ),
+          sanitizeErrorMessage(changeData.message, "Password changed successfully!"),
         );
 
         if (changeData.securityWarning) {
@@ -611,17 +573,13 @@ function SecurityPage() {
           );
         }
       } else {
-        const resetData = await invokeEdgeFunction(
-          "reset-password-with-otp",
-          {
-            email: normalizedEmail,
-            otpCode: trimmedCode,
-            newPassword,
-          },
-        );
+        const resetData = await invokeEdgeFunction("reset-password-with-otp", {
+          email: normalizedEmail,
+          otpCode: trimmedCode,
+          newPassword,
+        });
 
         requireSuccess(resetData, "Password reset failed.");
-
         toast.success(
           sanitizeErrorMessage(
             resetData.message,
@@ -641,11 +599,7 @@ function SecurityPage() {
 
       resetPasswordChange();
     } catch (error: any) {
-      const message = await getEdgeErrorMessage(
-        error,
-        "Failed to update password.",
-      );
-
+      const message = await getEdgeErrorMessage(error, "Failed to update password.");
       setPasswordOtpCode("");
       toast.error(message);
     } finally {
@@ -657,49 +611,40 @@ function SecurityPage() {
     setShowChangePassword(false);
     setPasswordMode("change");
     setPasswordStep("initial");
-
     setCurrentPassword("");
     setNewPassword("");
     setConfirmPassword("");
     setPasswordOtpCode("");
-
     setShowCurrentPw(false);
     setShowNewPw(false);
     setShowConfirmPw(false);
-
     setPasswordResendSeconds(0);
   };
 
   const handleForgotPassword = () => {
     setPasswordMode("reset");
     setPasswordStep("initial");
-
     setCurrentPassword("");
     setNewPassword("");
     setConfirmPassword("");
     setPasswordOtpCode("");
-
     setShowCurrentPw(false);
     setShowNewPw(false);
     setShowConfirmPw(false);
-
     setPasswordResendSeconds(0);
   };
 
   const handleReturnToChangePassword = () => {
     setPasswordMode("change");
     setPasswordStep("initial");
-
     setCurrentPassword("");
     setNewPassword("");
     setConfirmPassword("");
     setPasswordOtpCode("");
-
     setPasswordResendSeconds(0);
   };
 
   // TRANSACTION PIN VALIDATION & SAVE
-
   const validateNewPin = () => {
     if (!/^\d{6}$/.test(newPin)) {
       toast.error("New PIN must contain exactly 6 digits.");
@@ -728,9 +673,7 @@ function SecurityPage() {
 
   const verifyCurrentPin = async () => {
     if (!/^\d{6}$/.test(currentPin)) {
-      throw new Error(
-        "Enter your current six-digit transaction PIN.",
-      );
+      throw new Error("Enter your current six-digit transaction PIN.");
     }
 
     const result = await callEdgeFunction("set-transaction-pin", {
@@ -738,15 +681,10 @@ function SecurityPage() {
       current_pin: currentPin,
     });
 
-    return requireSuccess(
-      result,
-      "Incorrect current transaction PIN.",
-    );
+    return requireSuccess(result, "Incorrect current transaction PIN.");
   };
 
-  const saveTransactionPin = async (
-    verifiedOtpCode?: string,
-  ) => {
+  const saveTransactionPin = async (verifiedOtpCode?: string) => {
     const requestBody: {
       operation: PinOperation;
       new_pin: string;
@@ -765,11 +703,7 @@ function SecurityPage() {
       requestBody.otpCode = verifiedOtpCode;
     }
 
-    const result = await callEdgeFunction(
-      "set-transaction-pin",
-      requestBody,
-    );
-
+    const result = await callEdgeFunction("set-transaction-pin", requestBody);
     return requireSuccess(result, "Failed to save transaction PIN.");
   };
 
@@ -792,10 +726,7 @@ function SecurityPage() {
       const purpose: PinOTPPurpose =
         pinOperation === "reset" ? "pin_reset" : "pin_change";
 
-      const result = await callEdgeFunction("send-otp", {
-        purpose,
-      });
-
+      const result = await callEdgeFunction("send-otp", { purpose });
       requireSuccess(result, "Unable to send verification code.");
 
       setPinStep("otp");
@@ -813,7 +744,6 @@ function SecurityPage() {
         error,
         "Could not send verification code.",
       );
-
       toast.error(message);
     } finally {
       setLoadingPin(false);
@@ -836,12 +766,8 @@ function SecurityPage() {
 
       try {
         const data = await saveTransactionPin();
-
         toast.success(
-          sanitizeErrorMessage(
-            data.message,
-            "Transaction PIN created successfully.",
-          ),
+          sanitizeErrorMessage(data.message, "Transaction PIN created successfully."),
         );
 
         setHasPin(true);
@@ -859,7 +785,6 @@ function SecurityPage() {
           error,
           "Unable to create transaction PIN.",
         );
-
         setNewPin("");
         setConfirmPin("");
         toast.error(message);
@@ -873,13 +798,10 @@ function SecurityPage() {
     await sendPinOTP();
   };
 
-  const handleVerifyAndSavePin = async (
-    e: React.FormEvent,
-  ) => {
+  const handleVerifyAndSavePin = async (e: React.FormEvent) => {
     e.preventDefault();
 
     const trimmedCode = pinOtpCode.trim();
-
     if (!/^\d{6}$/.test(trimmedCode)) {
       toast.error("Enter the six-digit verification code.");
       return;
@@ -888,9 +810,7 @@ function SecurityPage() {
     if (loadingPin) return;
 
     if (!user?.email) {
-      toast.error(
-        "Your account email could not be found. Please sign in again.",
-      );
+      toast.error("Your account email could not be found. Please sign in again.");
       return;
     }
 
@@ -902,7 +822,6 @@ function SecurityPage() {
         operationBeingSaved === "reset" ? "pin_reset" : "pin_change";
 
       await verifyEmailOtp(user.email, trimmedCode, purpose);
-
       const data = await saveTransactionPin(trimmedCode);
 
       toast.success(
@@ -917,10 +836,8 @@ function SecurityPage() {
       setHasPin(true);
       setPinOperation("change");
       setActivePinField("current");
-
       setShowChangePin(false);
       setPinStep("initial");
-
       setCurrentPin("");
       setNewPin("");
       setConfirmPin("");
@@ -931,7 +848,6 @@ function SecurityPage() {
         error,
         "Unable to save transaction PIN.",
       );
-
       setPinOtpCode("");
       toast.error(message);
     } finally {
@@ -942,23 +858,19 @@ function SecurityPage() {
   const handleForgotPin = () => {
     setPinOperation("reset");
     setActivePinField("new");
-
     setCurrentPin("");
     setNewPin("");
     setConfirmPin("");
     setPinOtpCode("");
-
     setPinStep("initial");
     setPinResendSeconds(0);
   };
 
   const resetPinChange = () => {
     setShowChangePin(false);
-
     setPinOperation(hasPin ? "change" : "setup");
     setPinStep("initial");
     setActivePinField(hasPin ? "current" : "new");
-
     setCurrentPin("");
     setNewPin("");
     setConfirmPin("");
@@ -993,8 +905,11 @@ function SecurityPage() {
         : "Confirm PIN";
 
   // MERGED BIOMETRICS HANDLERS (PASSWORD ONLY, NO OTP)
-
   const startBioFlow = (action: "enable" | "disable") => {
+    if (!user?.email) {
+      toast.error("Please sign in again before updating biometrics.");
+      return;
+    }
     setBioPendingAction(action);
     setBioModal("password");
     setBioPassword("");
@@ -1026,6 +941,9 @@ function SecurityPage() {
       if (reauthErr) {
         throw new Error("Incorrect password. Please try again.");
       }
+
+      // Switch to signing/syncing state right after password verification passes
+      setBioModal("signing");
 
       const deviceId = getDeviceId();
       const deviceName = getDeviceName();
@@ -1060,7 +978,6 @@ function SecurityPage() {
           await enrollTransactionBiometricKey(passwordAttempt);
         }
 
-        setBioModal("signing");
         const txRes = await callEdgeFunction<any>("device-management", {
           action: "set_transaction_biometrics_password",
           device_id: deviceId,
@@ -1089,7 +1006,6 @@ function SecurityPage() {
         }
         await clearBiometricCredential();
 
-        setBioModal("signing");
         try {
           const txRes = await callEdgeFunction<any>("device-management", {
             action: "set_transaction_biometrics_password",
@@ -1124,8 +1040,6 @@ function SecurityPage() {
     }
   };
 
-  // PAGE UI
-
   return (
     <>
       <button
@@ -1137,9 +1051,7 @@ function SecurityPage() {
         Back to Settings
       </button>
 
-      <h1 className="mb-6 text-2xl font-bold">
-        🔒 Security Settings
-      </h1>
+      <h1 className="mb-6 text-2xl font-bold">🔒 Security Settings</h1>
 
       {securityLoadError && (
         <div
@@ -1171,17 +1083,13 @@ function SecurityPage() {
       )}
 
       {/* PASSWORD SECTION */}
-
       <div className="surface mb-4 p-6">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
             <Lock className="h-5 w-5 text-red-500" />
 
             <div>
-              <h2 className="text-lg font-semibold">
-                Change Password
-              </h2>
-
+              <h2 className="text-lg font-semibold">Change Password</h2>
               <p className="text-sm text-muted-foreground">
                 Update your account password securely
               </p>
@@ -1376,7 +1284,7 @@ function SecurityPage() {
 
                 <div className="space-y-1.5 rounded-xl border border-primary/20 bg-primary/5 p-3.5 text-center">
                   <p className="text-xs font-semibold text-foreground">
-                    Didn't see it?{" "}
+                    Didn&apos;t see it?{" "}
                     <span className="font-bold text-primary">
                       Check your Spam folder.
                     </span>
@@ -1419,7 +1327,10 @@ function SecurityPage() {
                     }
                     onPaste={(e) => {
                       e.preventDefault();
-                      const pasted = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 6);
+                      const pasted = e.clipboardData
+                        .getData("text")
+                        .replace(/\D/g, "")
+                        .slice(0, 6);
                       setPasswordOtpCode(pasted);
                     }}
                     placeholder="000000"
@@ -1431,18 +1342,14 @@ function SecurityPage() {
 
                   <button
                     type="submit"
-                    disabled={
-                      loadingPassword || passwordOtpCode.length !== 6
-                    }
+                    disabled={loadingPassword || passwordOtpCode.length !== 6}
                     className="flex w-full items-center justify-center gap-2 rounded-lg bg-primary px-4 py-3 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
                   >
                     {loadingPassword && (
                       <Loader2 className="h-4 w-4 animate-spin" />
                     )}
 
-                    {loadingPassword
-                      ? "Verifying..."
-                      : "Verify & Save"}
+                    {loadingPassword ? "Verifying..." : "Verify & Save"}
                   </button>
                 </form>
               </>
@@ -1452,17 +1359,13 @@ function SecurityPage() {
       </div>
 
       {/* TRANSACTION PIN SECTION */}
-
       <div className="surface mb-4 p-6">
         <div className="flex items-center justify-between">
           <div className="flex items-center gap-3">
             <Key className="h-5 w-5 text-primary" />
 
             <div>
-              <h2 className="text-lg font-semibold">
-                Transaction PIN
-              </h2>
-
+              <h2 className="text-lg font-semibold">Transaction PIN</h2>
               <p className="text-sm text-muted-foreground">
                 {fetchingPin
                   ? "Loading PIN status..."
@@ -1489,11 +1392,7 @@ function SecurityPage() {
             disabled={fetchingPin}
             className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
           >
-            {showChangePin
-              ? "Cancel"
-              : hasPin
-                ? "Change"
-                : "Set PIN"}
+            {showChangePin ? "Cancel" : hasPin ? "Change" : "Set PIN"}
           </button>
         </div>
 
@@ -1504,10 +1403,7 @@ function SecurityPage() {
                 <Loader2 className="h-6 w-6 animate-spin text-primary" />
               </div>
             ) : pinStep === "initial" ? (
-              <form
-                onSubmit={handlePinContinue}
-                className="space-y-4"
-              >
+              <form onSubmit={handlePinContinue} className="space-y-4">
                 {pinOperation === "change" && (
                   <button
                     type="button"
@@ -1557,7 +1453,8 @@ function SecurityPage() {
 
                 <div className="rounded-xl border border-border bg-card p-3">
                   <p className="text-center text-xs font-semibold text-muted-foreground">
-                    Entering: <span className="text-foreground">{activePinLabel}</span>
+                    Entering:{" "}
+                    <span className="text-foreground">{activePinLabel}</span>
                   </p>
                   <PinKeypad
                     disabled={loadingPin}
@@ -1613,14 +1510,9 @@ function SecurityPage() {
                 )}
               </form>
             ) : (
-              <form
-                onSubmit={handleVerifyAndSavePin}
-                className="space-y-4"
-              >
+              <form onSubmit={handleVerifyAndSavePin} className="space-y-4">
                 <div>
-                  <h3 className="mb-1 text-lg font-bold">
-                    Verify your email
-                  </h3>
+                  <h3 className="mb-1 text-lg font-bold">Verify your email</h3>
 
                   <p className="text-xs text-muted-foreground">
                     {pinOperation === "reset"
@@ -1631,7 +1523,7 @@ function SecurityPage() {
 
                 <div className="space-y-1.5 rounded-xl border border-primary/20 bg-primary/5 p-3.5 text-center">
                   <p className="text-xs font-semibold text-foreground">
-                    Didn't see it?{" "}
+                    Didn&apos;t see it?{" "}
                     <span className="font-bold text-primary">
                       Check your Spam folder.
                     </span>
@@ -1665,13 +1557,14 @@ function SecurityPage() {
                   maxLength={6}
                   value={pinOtpCode}
                   onChange={(e) =>
-                    setPinOtpCode(
-                      e.target.value.replace(/\D/g, "").slice(0, 6),
-                    )
+                    setPinOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))
                   }
                   onPaste={(e) => {
                     e.preventDefault();
-                    const pasted = e.clipboardData.getData("text").replace(/\D/g, "").slice(0, 6);
+                    const pasted = e.clipboardData
+                      .getData("text")
+                      .replace(/\D/g, "")
+                      .slice(0, 6);
                     setPinOtpCode(pasted);
                   }}
                   className="input-field text-center font-mono text-2xl tracking-[0.7em]"
@@ -1702,7 +1595,6 @@ function SecurityPage() {
       </div>
 
       {/* MERGED BIOMETRICS SECTION (PASSWORD ONLY, NO OTP) */}
-
       <div className="surface mb-4 p-6">
         <div className="flex items-center justify-between gap-4">
           <div className="flex items-center gap-3">
@@ -1751,7 +1643,6 @@ function SecurityPage() {
       </div>
 
       {/* MERGED BIOMETRICS MODAL */}
-
       {bioModal !== "none" && (
         <div
           role="dialog"
@@ -1780,7 +1671,9 @@ function SecurityPage() {
                 </div>
                 <h3 className="text-center text-lg font-bold">Confirm your identity</h3>
                 <p className="text-center text-sm text-muted-foreground">
-                  Enter your password to {bioPendingAction === "enable" ? "enable" : "disable"} biometrics for sign-in and purchases.
+                  Enter your password to{" "}
+                  {bioPendingAction === "enable" ? "enable" : "disable"} biometrics
+                  for sign-in and purchases.
                 </p>
                 <input
                   type="password"
