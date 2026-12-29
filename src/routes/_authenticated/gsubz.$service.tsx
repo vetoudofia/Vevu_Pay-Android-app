@@ -2455,8 +2455,9 @@ function PinAuthModal({
           >
             <input
               ref={inputRef}
-              type="text"
+              type="tel"
               inputMode="numeric"
+              pattern="[0-9]*"
               maxLength={6}
               value={pin}
               onChange={(e) => {
@@ -2469,7 +2470,7 @@ function PinAuthModal({
               className="absolute inset-0 opacity-0 cursor-pointer"
               autoFocus
               aria-label="Transaction PIN"
-              autoComplete="one-time-code"
+              autoComplete="off"
               disabled={submitting}
             />
             {[...Array(6)].map((_, i) => (
