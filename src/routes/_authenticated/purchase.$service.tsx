@@ -315,6 +315,9 @@ function buildAuthDetails(
   return {};
 }
 
+const isBiometricRevocationMessage = (message: string): boolean =>
+  /biometric|expired|disabled|unrecognized|invalid|revoked|attestation|not enabled/i.test(message);
+
 export const Route = createFileRoute("/_authenticated/purchase/$service")({
   head: ({ params }) => ({ meta: [{ title: `Buy ${params.service} — VevuPay` }] }),
   component: PurchasePage,
@@ -1102,7 +1105,7 @@ function PurchasePage() {
   };
 
   const executePurchase = async (mode: "pin" | "biometric") => {
-    if (submitInFlightRef.current) return;
+    if (submitInFlightRef.current || !user) return;
 
     if (mode === "biometric") {
       const status = await getTransactionBiometricStatus();
@@ -1131,8 +1134,6 @@ function PurchasePage() {
       setPinError("PIN must be exactly 6 digits");
       return;
     }
-
-    if (!user) return;
 
     submitInFlightRef.current = true;
     if (mode === "pin") setLoading(true);
@@ -1171,7 +1172,6 @@ function PurchasePage() {
         const phoneResult = validatePhoneNumber(recipient);
         if (!phoneResult.valid) {
           toast.error(phoneResult.error);
-          setLoading(false);
           closePinModal();
           return;
         }
@@ -1268,7 +1268,7 @@ function PurchasePage() {
           return;
         }
 
-        if (mode === "biometric" && /biometric|disabled|revoked|attestation|not enabled/i.test(cleanMsg)) {
+        if (mode === "biometric" && isBiometricRevocationMessage(cleanMsg)) {
           await clearBiometricCredential();
           setBiometricAvailable(false);
           setBiometricReason(cleanMsg);
@@ -1288,7 +1288,7 @@ function PurchasePage() {
     } catch (err: any) {
       const cleanMsg = getCleanErrorMessage(err);
       if (mode === "biometric") {
-        if (/expired|disabled|unrecognized|invalid|revoked|not enabled|attestation/i.test(cleanMsg)) {
+        if (isBiometricRevocationMessage(cleanMsg)) {
           await clearBiometricCredential();
           setBiometricAvailable(false);
           setBiometricReason(cleanMsg);
