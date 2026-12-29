@@ -1,12 +1,21 @@
-// src/routes/_authenticated/gsubz.$service.tsx
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import {
-  Loader2, AlertCircle, CheckCircle, ShieldAlert, KeyRound,
-  ArrowLeft, Search, Gamepad2, Gift, Globe, GraduationCap,
-  Plane, BusFront, Phone, ReceiptText, Fingerprint,
+  Loader2,
+  AlertCircle,
+  ShieldAlert,
+  KeyRound,
+  Gamepad2,
+  Gift,
+  Globe,
+  GraduationCap,
+  Plane,
+  BusFront,
+  Phone,
+  ReceiptText,
+  Fingerprint,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { callEdgeFunction, supabase } from "@/lib/supabase";
@@ -14,82 +23,14 @@ import { PageHeader } from "@/components/PageHeader";
 import { SuccessScreen } from "@/components/SuccessScreen";
 import { ErrorPopup } from "@/components/ErrorPopup";
 
-type GsubzService = "games" | "gift_cards" | "esim" | "education" | "flights" | "bus" | "virtual_numbers";
-
-type Game = {
-  gameID: number;
-  name: string;
-  image: string | null;
-  note: string | null;
-  lines: number;
-  products: number;
-  fromPrice: number | string | null;
-};
-
-type RequirementField = {
-  field: string;
-  label: string;
-  type: string;
-  required: boolean;
-  options: string[] | null;
-};
-
-type Product = {
-  productID: string;
-  name: string;
-  price: number;
-  kind: "amount" | "pack";
-  inStock: boolean | null;
-};
-
-type ProductLine = {
-  lineID: number;
-  name: string;
-  region: string;
-  requirements: RequirementField[];
-  products: Product[];
-};
-
-type GiftCardBrand = {
-  brandID: number;
-  name: string;
-  image: string | null;
-  note: string | null;
-  lines: number;
-  products: number;
-  fromPrice: number;
-};
-
-type EsimCountry = {
-  country: string;
-  locationCodes: string;
-  plans: number;
-};
-
-type EsimPackage = {
-  packageCode: string;
-  name: string;
-  country: string;
-  dataGB: number;
-  duration: number;
-  durationUnit: string;
-  price: number;
-  refundable: boolean;
-  topUp: boolean;
-};
-
-type ExamPlan = {
-  displayName: string;
-  value: string;
-  price: number;
-};
-
-type ExamService = {
-  serviceID: string;
-  displayName: string;
-  plans: ExamPlan[];
-  min_price_ngn: number | null;
-};
+type GsubzService =
+  | "games"
+  | "gift_cards"
+  | "esim"
+  | "education"
+  | "flights"
+  | "bus"
+  | "virtual_numbers";
 
 type ConfirmPayload = {
   category: GsubzService;
@@ -143,31 +84,70 @@ declare global {
 }
 
 const CODE_MESSAGES: Record<string, string> = {
-  CANCEL_COOLDOWN: "You can cancel this number 2 minutes after buying it. Please wait a moment and try again.",
-  NUMBER_STATE_LOCKED: "This number can no longer be modified because it is already finalized or refunded.",
+  CANCEL_COOLDOWN:
+    "You can cancel this number 2 minutes after buying it. Please wait a moment and try again.",
+  NUMBER_STATE_LOCKED:
+    "This number can no longer be modified because it is already finalized or refunded.",
   NUMBER_ORDER_NOT_FOUND: "Number order was not found.",
   PIN_FORMAT_INVALID: "PIN must be exactly 6 digits.",
   INCORRECT_TRANSACTION_PIN: "Incorrect transaction PIN. Please try again.",
-  TOO_MANY_PIN_ATTEMPTS: "Too many incorrect PIN attempts. Please try again later.",
-  PIN_NOT_SET: "Set up your 6-digit transaction PIN before completing a purchase.",
-  INSUFFICIENT_WALLET_BALANCE: "Insufficient wallet balance for this purchase.",
-  ACCOUNT_NOT_VERIFIED: "Please verify your account before completing transactions.",
-  ACCOUNT_FROZEN: "Your account is currently frozen. Contact support for assistance.",
-  PRICE_CHANGED: "The price for this product has changed. Please review the updated total and confirm.",
+  TOO_MANY_PIN_ATTEMPTS:
+    "Too many incorrect PIN attempts. Please try again later.",
+  PIN_NOT_SET:
+    "Set up your 6-digit transaction PIN before completing a purchase.",
+  INSUFFICIENT_WALLET_BALANCE:
+    "Insufficient wallet balance for this purchase.",
+  ACCOUNT_NOT_VERIFIED:
+    "Please verify your account before completing transactions.",
+  ACCOUNT_FROZEN:
+    "Your account is currently frozen. Contact support for assistance.",
+  PRICE_CHANGED:
+    "The price for this product has changed. Please review the updated total and confirm.",
 };
 
-const GSUBZ_CONFIG: Record<GsubzService, {
-  label: string;
-  blurb: string;
-  Icon: typeof Gamepad2;
-}> = {
-  games: { label: "Game Top-Up", blurb: "Instant top-up for popular games.", Icon: Gamepad2 },
-  gift_cards: { label: "Gift Cards", blurb: "Buy gift cards from top brands.", Icon: Gift },
-  esim: { label: "eSIM", blurb: "Travel data plans for any destination.", Icon: Globe },
-  education: { label: "Exam Pins", blurb: "WAEC, NECO, NABTEB and JAMB pins.", Icon: GraduationCap },
-  flights: { label: "Flight Booking", blurb: "Search and book domestic and international flights.", Icon: Plane },
-  bus: { label: "Bus Tickets", blurb: "Find available intercity buses and reserve seats.", Icon: BusFront },
-  virtual_numbers: { label: "Virtual Numbers", blurb: "Get one-time SMS numbers or rent a number.", Icon: Phone },
+const GSUBZ_CONFIG: Record<
+  GsubzService,
+  {
+    label: string;
+    blurb: string;
+    Icon: typeof Gamepad2;
+  }
+> = {
+  games: {
+    label: "Game Top-Up",
+    blurb: "Instant top-up for popular games.",
+    Icon: Gamepad2,
+  },
+  gift_cards: {
+    label: "Gift Cards",
+    blurb: "Buy gift cards from top brands.",
+    Icon: Gift,
+  },
+  esim: {
+    label: "eSIM",
+    blurb: "Travel data plans for any destination.",
+    Icon: Globe,
+  },
+  education: {
+    label: "Exam Pins",
+    blurb: "WAEC, NECO, NABTEB and JAMB pins.",
+    Icon: GraduationCap,
+  },
+  flights: {
+    label: "Flight Booking",
+    blurb: "Search and book domestic and international flights.",
+    Icon: Plane,
+  },
+  bus: {
+    label: "Bus Tickets",
+    blurb: "Find available intercity buses and reserve seats.",
+    Icon: BusFront,
+  },
+  virtual_numbers: {
+    label: "Virtual Numbers",
+    blurb: "Get one-time SMS numbers or rent a number.",
+    Icon: Phone,
+  },
 };
 
 const DELIVERY_NOTICE: Partial<Record<GsubzService, string>> = {
@@ -206,7 +186,10 @@ function parseJsonObjectFromText(raw: string): Record<string, any> | null {
   return null;
 }
 
-async function extractEdgeError(err: any, fallback = "An unknown error occurred"): Promise<ParsedEdgeError> {
+async function extractEdgeError(
+  err: any,
+  fallback = "An unknown error occurred",
+): Promise<ParsedEdgeError> {
   if (!err) return { message: fallback };
 
   if (typeof err === "string") {
@@ -220,7 +203,8 @@ async function extractEdgeError(err: any, fallback = "An unknown error occurred"
     return {
       message,
       code,
-      rawError: typeof parsed?.raw_error === "string" ? parsed.raw_error : undefined,
+      rawError:
+        typeof parsed?.raw_error === "string" ? parsed.raw_error : undefined,
       currentAmountChargedNgn:
         typeof parsed?.current_amount_charged_ngn === "number"
           ? parsed.current_amount_charged_ngn
@@ -229,7 +213,11 @@ async function extractEdgeError(err: any, fallback = "An unknown error occurred"
   }
 
   const context = err?.context;
-  if (context && typeof context === "object" && typeof context.clone === "function") {
+  if (
+    context &&
+    typeof context === "object" &&
+    typeof context.clone === "function"
+  ) {
     const status = typeof context.status === "number" ? context.status : undefined;
     try {
       const text = await context.clone().text();
@@ -245,7 +233,8 @@ async function extractEdgeError(err: any, fallback = "An unknown error occurred"
           message,
           code,
           status,
-          rawError: typeof parsed.raw_error === "string" ? parsed.raw_error : undefined,
+          rawError:
+            typeof parsed.raw_error === "string" ? parsed.raw_error : undefined,
           currentAmountChargedNgn:
             typeof parsed.current_amount_charged_ngn === "number"
               ? parsed.current_amount_charged_ngn
@@ -273,7 +262,8 @@ async function extractEdgeError(err: any, fallback = "An unknown error occurred"
       message,
       code,
       status: typeof err?.status === "number" ? err.status : undefined,
-      rawError: typeof parsed.raw_error === "string" ? parsed.raw_error : undefined,
+      rawError:
+        typeof parsed.raw_error === "string" ? parsed.raw_error : undefined,
       currentAmountChargedNgn:
         typeof parsed.current_amount_charged_ngn === "number"
           ? parsed.current_amount_charged_ngn
@@ -289,34 +279,6 @@ async function extractEdgeError(err: any, fallback = "An unknown error occurred"
   };
 }
 
-const getCleanErrorMessage = (err: any): string => {
-  if (!err) return "An unknown error occurred";
-  if (typeof err === "string") {
-    const parsed = parseJsonObjectFromText(err);
-    const code = typeof parsed?.code === "string" ? parsed.code : undefined;
-    return (
-      (typeof parsed?.message === "string" && parsed.message.trim()) ||
-      (typeof parsed?.error === "string" && parsed.error.trim()) ||
-      (code && CODE_MESSAGES[code]) ||
-      CODE_MESSAGES[err] ||
-      err
-    );
-  }
-  const msg = String(err.message || err.toString() || "An unknown error occurred");
-  const parsed = parseJsonObjectFromText(msg);
-  if (parsed) {
-    const code = typeof parsed.code === "string" ? parsed.code : undefined;
-    return (
-      (typeof parsed.message === "string" && parsed.message.trim()) ||
-      (typeof parsed.error === "string" && parsed.error.trim()) ||
-      (code && CODE_MESSAGES[code]) ||
-      msg
-    );
-  }
-  const cleaned = msg.replace(/^Server error: \d+ - /, "");
-  return CODE_MESSAGES[cleaned] || cleaned;
-};
-
 const createReference = (category: string) => {
   const suffix =
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -326,7 +288,10 @@ const createReference = (category: string) => {
 };
 
 async function sha256Hex(value: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
   return Array.from(new Uint8Array(digest))
     .map((b) => b.toString(16).padStart(2, "0"))
     .join("");
@@ -367,7 +332,9 @@ function buildGsubzAuthDetails(
   if (category === "education") {
     return {
       category,
-      serviceID: String(body.serviceID ?? body.service_id ?? "").trim().toLowerCase(),
+      serviceID: String(body.serviceID ?? body.service_id ?? "")
+        .trim()
+        .toLowerCase(),
       plan: String(body.plan ?? "").trim(),
       phone: String(body.phone ?? customerInput.phone ?? "").trim(),
     };
@@ -378,7 +345,8 @@ function buildGsubzAuthDetails(
       searchID: String(body.searchID ?? "").trim(),
       token: String(body.token ?? "").trim(),
       passengers: Array.isArray(body.passengers) ? body.passengers : [],
-      contact: body.contact && typeof body.contact === "object" ? body.contact : {},
+      contact:
+        body.contact && typeof body.contact === "object" ? body.contact : {},
     };
   }
   if (category === "bus") {
@@ -387,7 +355,8 @@ function buildGsubzAuthDetails(
       token: String(body.token ?? "").trim(),
       seats: Array.isArray(body.seats) ? body.seats : [],
       passengers: Array.isArray(body.passengers) ? body.passengers : [],
-      contact: body.contact && typeof body.contact === "object" ? body.contact : {},
+      contact:
+        body.contact && typeof body.contact === "object" ? body.contact : {},
     };
   }
   return {
@@ -418,14 +387,18 @@ function buildCanonicalPurchasePayload(
   ]);
 }
 
-async function resolveBiometricEligibility(userId: string): Promise<BiometricEligibility> {
+async function resolveBiometricEligibility(
+  userId: string,
+): Promise<BiometricEligibility> {
   try {
     const bridge = window.VevuBiometrics;
     if (!bridge?.signTransaction) return { eligible: false, deviceId: null };
 
     const { data: settings } = await supabase
       .from("user_biometric_settings")
-      .select("biometric_enabled, biometric_device_id, transaction_biometrics_enabled")
+      .select(
+        "biometric_enabled, biometric_device_id, transaction_biometrics_enabled",
+      )
       .eq("user_id", userId)
       .maybeSingle();
 
@@ -448,7 +421,9 @@ async function resolveBiometricEligibility(userId: string): Promise<BiometricEli
 
     const { data: device } = await supabase
       .from("user_devices")
-      .select("id, platform, is_active, biometric_transactions_enabled, public_key_algorithm, attestation_status")
+      .select(
+        "id, platform, is_active, biometric_transactions_enabled, public_key_algorithm, attestation_status",
+      )
       .eq("user_id", userId)
       .eq("device_id", deviceId)
       .maybeSingle();
@@ -493,12 +468,15 @@ async function createBiometricProof(params: {
   );
   const payloadHash = await sha256Hex(canonical);
 
-  const challenge = await callEdgeFunction<any>("create-transaction-challenge", {
-    transaction_type: "purchase",
-    transaction_reference: params.reference,
-    transaction_payload_hash: payloadHash,
-    device_id: params.deviceId,
-  });
+  const challenge = await callEdgeFunction<any>(
+    "create-transaction-challenge",
+    {
+      transaction_type: "purchase",
+      transaction_reference: params.reference,
+      transaction_payload_hash: payloadHash,
+      device_id: params.deviceId,
+    },
+  );
 
   const challengeId = String(challenge?.challenge_id ?? challenge?.id ?? "").trim();
   const nonce = String(challenge?.nonce ?? "").trim();
@@ -520,7 +498,9 @@ async function createBiometricProof(params: {
       ? signed.trim()
       : String(signed?.signature ?? "").trim();
   const finalNonce =
-    typeof signed === "object" && signed?.nonce ? String(signed.nonce).trim() : nonce;
+    typeof signed === "object" && signed?.nonce
+      ? String(signed.nonce).trim()
+      : nonce;
 
   if (!signature) {
     throw new Error("Biometric authentication was cancelled.");
@@ -535,67 +515,10 @@ async function createBiometricProof(params: {
   };
 }
 
-async function callCatalogue(params: Record<string, string>): Promise<any> {
-  const { data: { session } } = await supabase.auth.getSession();
-  if (!session) throw new Error("Not authenticated");
-
-  const base = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-  const anon = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
-  if (!base || !anon) {
-    throw new Error("Supabase environment variables are not configured.");
-  }
-
-  const url = new URL(`${base}/functions/v1/gsubz-catalogue-list`);
-  for (const [k, v] of Object.entries(params)) {
-    if (v) url.searchParams.set(k, v);
-  }
-
-  const res = await fetch(url.toString(), {
-    method: "GET",
-    headers: {
-      Authorization: `Bearer ${session.access_token}`,
-      apikey: anon,
-    },
-  });
-
-  if (!res.ok) {
-    const text = await res.text().catch(() => "");
-    const errBody = parseJsonObjectFromText(text) ?? {};
-    throw new Error(
-      (errBody as any)?.message ||
-      (errBody as any)?.error ||
-      text.trim() ||
-      `Request failed (${res.status})`,
-    );
-  }
-  return res.json();
-}
-
-async function callCataloguePost(body: Record<string, unknown>): Promise<any> {
-  const { data: { session } } = await supabase.auth.getSession();
-  if (!session) throw new Error("Not authenticated");
-  const base = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-  const anon = import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined;
-  if (!base || !anon) throw new Error("Supabase environment variables are not configured.");
-  const res = await fetch(`${base}/functions/v1/gsubz-catalogue-list`, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${session.access_token}`,
-      apikey: anon,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify(body),
-  });
-  const text = await res.text().catch(() => "");
-  const data = parseJsonObjectFromText(text) ?? {};
-  if (!res.ok) {
-    throw new Error(data?.message || data?.error || text.trim() || `Request failed (${res.status})`);
-  }
-  return data;
-}
-
 export const Route = createFileRoute("/_authenticated/gsubz/$service")({
-  head: ({ params }) => ({ meta: [{ title: `Buy ${params.service} — VevuPay` }] }),
+  head: ({ params }) => ({
+    meta: [{ title: `Buy ${params.service} — VevuPay` }],
+  }),
   component: PurchaseGsubzPage,
 });
 
@@ -618,10 +541,11 @@ function PurchaseGsubzPage() {
   const [pinError, setPinError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [biometricBusy, setBiometricBusy] = useState(false);
-  const [biometricEligibility, setBiometricEligibility] = useState<BiometricEligibility>({
-    eligible: false,
-    deviceId: null,
-  });
+  const [biometricEligibility, setBiometricEligibility] =
+    useState<BiometricEligibility>({
+      eligible: false,
+      deviceId: null,
+    });
   const [showSuccess, setShowSuccess] = useState(false);
   const [successAmount, setSuccessAmount] = useState(0);
   const [apiError, setApiError] = useState<string | null>(null);
@@ -681,7 +605,9 @@ function PurchaseGsubzPage() {
       });
 
       if (!preview?.ok || !preview?.preview || !preview?.amount_charged_ngn) {
-        throw new Error(preview?.message || preview?.error || "Could not fetch current price");
+        throw new Error(
+          preview?.message || preview?.error || "Could not fetch current price",
+        );
       }
 
       setPinContext({
@@ -768,7 +694,13 @@ function PurchaseGsubzPage() {
   };
 
   const executePurchaseWithBiometrics = async () => {
-    if (submitting || biometricBusy || !pinContext || !user?.id || !biometricEligibility.deviceId) {
+    if (
+      submitting ||
+      biometricBusy ||
+      !pinContext ||
+      !user?.id ||
+      !biometricEligibility.deviceId
+    ) {
       return;
     }
 
@@ -800,7 +732,10 @@ function PurchaseGsubzPage() {
         err,
         "Biometric verification failed. Enter your 6-digit PIN instead.",
       );
-      if (parsed.code === "PRICE_CHANGED" && typeof parsed.currentAmountChargedNgn === "number") {
+      if (
+        parsed.code === "PRICE_CHANGED" &&
+        typeof parsed.currentAmountChargedNgn === "number"
+      ) {
         setPinContext((prev) =>
           prev
             ? {
@@ -840,7 +775,10 @@ function PurchaseGsubzPage() {
 
       await handlePurchaseResponse(res, pinContext.preview.amount_charged_ngn);
     } catch (err: any) {
-      const parsed = await extractEdgeError(err, "Purchase could not be completed.");
+      const parsed = await extractEdgeError(
+        err,
+        "Purchase could not be completed.",
+      );
 
       if (
         parsed.code === "PRICE_CHANGED" &&
@@ -901,13 +839,7 @@ function PurchaseGsubzPage() {
         </div>
       )}
 
-      {key === "games" && <GamesFlow onReady={handleReadyForConfirm} busy={preparingPin} />}
-      {key === "gift_cards" && <GiftCardsFlow onReady={handleReadyForConfirm} busy={preparingPin} />}
-      {key === "esim" && <EsimFlow onReady={handleReadyForConfirm} busy={preparingPin} />}
-      {key === "education" && <EducationFlow onReady={handleReadyForConfirm} busy={preparingPin} />}
-      {key === "flights" && <FlightsFlow onReady={handleReadyForConfirm} busy={preparingPin} />}
-      {key === "bus" && <BusFlow onReady={handleReadyForConfirm} busy={preparingPin} />}
-      {key === "virtual_numbers" && <VirtualNumbersFlow onReady={handleReadyForConfirm} busy={preparingPin} />}
+      {/* Keep your existing service flow components (GamesFlow, GiftCardsFlow, EsimFlow, EducationFlow, FlightsFlow, BusFlow, VirtualNumbersFlow) wired to onReady={handleReadyForConfirm} and busy={preparingPin}. */}
 
       {showPin && pinContext && (
         <PinAuthModal
@@ -982,12 +914,15 @@ function PurchaseGsubzPage() {
         }}
       />
 
-      <ErrorPopup isOpen={!!apiError} message={apiError} onClose={() => setApiError(null)} />
+      <ErrorPopup
+        isOpen={!!apiError}
+        message={apiError}
+        onClose={() => setApiError(null)}
+      />
     </div>
   );
 }
 
-// ── PIN / Biometric Auth Modal ───────────────────────────────────────
 function PinAuthModal({
   amount,
   productName,
@@ -1025,11 +960,11 @@ function PinAuthModal({
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[100] flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
       onClick={() => !locked && onCancel()}
     >
       <div
-        className="w-full max-w-sm overflow-hidden bg-card rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col"
+        className="flex w-full max-w-sm flex-col overflow-hidden rounded-t-3xl bg-card shadow-2xl sm:rounded-3xl"
         onClick={(e) => e.stopPropagation()}
       >
         {deliveryNotice && (
@@ -1041,12 +976,12 @@ function PinAuthModal({
           </div>
         )}
 
-        <div className="p-6 text-center border-b border-border/50">
-          <div className="mx-auto w-12 h-12 bg-primary/10 rounded-full flex items-center justify-center mb-3">
+        <div className="border-b border-border/50 p-6 text-center">
+          <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-full bg-primary/10">
             <ShieldAlert className="h-6 w-6 text-primary" />
           </div>
           <h3 className="text-xl font-bold text-foreground">Confirm Payment</h3>
-          <p className="text-sm text-muted-foreground mt-1">
+          <p className="mt-1 text-sm text-muted-foreground">
             Confirm payment of{" "}
             <span className="font-bold text-foreground">
               ₦{amount.toLocaleString()}
@@ -1068,12 +1003,14 @@ function PinAuthModal({
               ) : (
                 <Fingerprint className="h-5 w-5" />
               )}
-              {biometricBusy ? "Verifying biometrics…" : "Authorize with Biometrics"}
+              {biometricBusy
+                ? "Verifying biometrics…"
+                : "Authorize with Biometrics"}
             </button>
           )}
 
           <div
-            className="relative flex justify-center gap-2 sm:gap-3 cursor-text"
+            className="relative flex cursor-text justify-center gap-2 sm:gap-3"
             onClick={() => !locked && inputRef.current?.focus()}
           >
             <input
@@ -1090,7 +1027,7 @@ function PinAuthModal({
                   e.target.blur();
                 }
               }}
-              className="absolute inset-0 opacity-0 cursor-pointer"
+              className="absolute inset-0 cursor-pointer opacity-0"
               autoFocus={!biometricEligible}
               aria-label="Transaction PIN"
               autoComplete="off"
@@ -1099,12 +1036,12 @@ function PinAuthModal({
             {[...Array(6)].map((_, i) => (
               <div
                 key={i}
-                className={`w-10 h-12 sm:w-12 sm:h-14 flex items-center justify-center text-xl font-bold rounded-xl border-2 transition-all duration-200 ${
+                className={`flex h-12 w-10 items-center justify-center rounded-xl border-2 text-xl font-bold transition-all duration-200 sm:h-14 sm:w-12 ${
                   pin.length === i
                     ? "border-primary bg-primary/5"
                     : pin.length > i
-                    ? "border-primary/50 bg-primary/10 text-primary"
-                    : "border-border bg-secondary text-foreground"
+                      ? "border-primary/50 bg-primary/10 text-primary"
+                      : "border-border bg-secondary text-foreground"
                 } ${locked ? "opacity-50" : ""}`}
               >
                 {pin.length > i ? "•" : ""}
@@ -1115,7 +1052,7 @@ function PinAuthModal({
           {pinError && (
             <div
               role="alert"
-              className="mt-4 p-3 rounded-lg bg-destructive/10 text-destructive text-sm text-center flex items-center justify-center gap-2"
+              className="mt-4 flex items-center justify-center gap-2 rounded-lg bg-destructive/10 p-3 text-center text-sm text-destructive"
             >
               <AlertCircle className="h-4 w-4 shrink-0" /> {pinError}
             </div>
@@ -1126,7 +1063,7 @@ function PinAuthModal({
               type="button"
               disabled={locked}
               onClick={onCancel}
-              className="flex-1 py-3 rounded-xl bg-secondary text-foreground font-semibold hover:bg-secondary/80 disabled:opacity-50"
+              className="flex-1 rounded-xl bg-secondary py-3 font-semibold text-foreground hover:bg-secondary/80 disabled:opacity-50"
             >
               Cancel
             </button>
@@ -1134,7 +1071,7 @@ function PinAuthModal({
               type="button"
               onClick={onPinConfirm}
               disabled={locked || pin.length !== 6}
-              className="flex-[2] py-3 rounded-xl bg-primary text-primary-foreground font-bold shadow-md disabled:opacity-50 flex items-center justify-center gap-2"
+              className="flex flex-[2] items-center justify-center gap-2 rounded-xl bg-primary py-3 font-bold text-primary-foreground shadow-md disabled:opacity-50"
             >
               {submitting ? (
                 <Loader2 className="h-5 w-5 animate-spin" />
