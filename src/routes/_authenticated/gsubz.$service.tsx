@@ -6,13 +6,22 @@ import { toast } from "sonner";
 import {
   Loader2, AlertCircle, CheckCircle, ShieldAlert, KeyRound,
   ArrowLeft, Search, Gamepad2, Gift, Globe, GraduationCap,
-  Plane, BusFront, Phone, ReceiptText,
+  Plane, BusFront, Phone, ReceiptText, Fingerprint,
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 import { callEdgeFunction, supabase } from "@/lib/supabase";
 import { PageHeader } from "@/components/PageHeader";
 import { SuccessScreen } from "@/components/SuccessScreen";
 import { ErrorPopup } from "@/components/ErrorPopup";
+import {
+  buildCanonicalPurchasePayload,
+  createTransactionChallenge,
+  getDeviceId,
+  getTransactionBiometricStatus,
+  hashCanonicalPayload,
+  signTransactionMessage,
+} from "@/lib/device-biometrics";
+import { clearBiometricCredential } from "@/lib/biometrics";
 
 type GsubzService = "games" | "gift_cards" | "esim" | "education" | "flights" | "bus" | "virtual_numbers";
 
@@ -162,6 +171,27 @@ const getCleanErrorMessage = (err: any): string => {
   return msg.replace(/^Server error: \d+ - /, "");
 };
 
+const isBiometricRevocationMessage = (message: string): boolean =>
+  /biometric|expired|disabled|unrecognized|invalid|revoked|attestation|not enabled/i.test(message);
+
+function isLikelyOfflineError(err: unknown): boolean {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    return true;
+  }
+  const msg = String(
+    (err as { message?: string })?.message ?? err ?? "",
+  ).toLowerCase();
+  return (
+    msg.includes("failed to fetch") ||
+    msg.includes("network request failed") ||
+    msg.includes("networkerror") ||
+    msg.includes("load failed") ||
+    msg.includes("err_internet_disconnected") ||
+    msg.includes("timed out") ||
+    msg.includes("timeout")
+  );
+}
+
 const createReference = (category: string) => {
   const suffix =
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -254,31 +284,104 @@ function PurchaseGsubzPage() {
   const [preparingPin, setPreparingPin] = useState(false);
   const pinInputRef = useRef<HTMLInputElement>(null);
 
+  // Biometric states
+  const [biometricAvailable, setBiometricAvailable] = useState(false);
+  const [biometricReason, setBiometricReason] = useState<string | null>(null);
+  const [biometricInProgress, setBiometricInProgress] = useState(false);
+  const [biometricError, setBiometricError] = useState<string | null>(null);
+  const [showPinEntry, setShowPinEntry] = useState(false);
+
+  const resetAuthModalState = () => {
+    setShowPin(false);
+    setPin("");
+    setPinError(null);
+    setBiometricError(null);
+    setBiometricReason(null);
+    setBiometricInProgress(false);
+    setShowPinEntry(false);
+    setPinContext(null);
+  };
+
   useEffect(() => {
     setPinContext(null);
     setShowPin(false);
     setPin("");
     setPinError(null);
+    setBiometricError(null);
+    setBiometricReason(null);
+    setBiometricInProgress(false);
+    setShowPinEntry(false);
     setApiError(null);
     setShowSuccess(false);
     setPinSetupPromptOpen(false);
   }, [key]);
 
-  const checkHasPin = async (): Promise<boolean> => {
+  useEffect(() => {
+    if (!showPin) return;
+
+    let cancelled = false;
+    setBiometricAvailable(false);
+    setBiometricReason(null);
+    setBiometricError(null);
+    setBiometricInProgress(false);
+    setShowPinEntry(false);
+
+    (async () => {
+      const status = await getTransactionBiometricStatus();
+      console.info("[Biometric] gsubz modal status", status);
+      if (cancelled) return;
+
+      if (!status.enabled) {
+        setBiometricAvailable(false);
+        setShowPinEntry(true);
+        setBiometricReason(
+          status.reason ?? "Biometrics are off for this session/account.",
+        );
+        return;
+      }
+
+      setBiometricAvailable(true);
+      setShowPinEntry(false);
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [showPin]);
+
+  const checkHasPin = async (): Promise<{
+    hasPin: boolean | null;
+    offline: boolean;
+  }> => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      return { hasPin: null, offline: true };
+    }
     try {
       const res = await callEdgeFunction<any>("get-transaction-pin-status", {});
-      return res?.hasPin === true;
-    } catch {
-      return true;
+      if (typeof res?.hasPin === "boolean") {
+        return { hasPin: res.hasPin, offline: false };
+      }
+      return { hasPin: true, offline: false };
+    } catch (err) {
+      if (isLikelyOfflineError(err)) {
+        return { hasPin: null, offline: true };
+      }
+      return { hasPin: true, offline: false };
     }
   };
 
   const handleReadyForConfirm = async (payload: ConfirmPayload) => {
-    if (preparingPin || submitting) return;
+    if (preparingPin || submitting || biometricInProgress) return;
     setPreparingPin(true);
     try {
-      const hasPin = await checkHasPin();
-      if (!hasPin) {
+      const pinStatus = await checkHasPin();
+      if (pinStatus.offline) {
+        setApiError(
+          "No internet connection. Check your data or Wi-Fi and try again.",
+        );
+        return;
+      }
+      if (pinStatus.hasPin === false) {
         setPinSetupPromptOpen(true);
         return;
       }
@@ -302,9 +405,14 @@ function PurchaseGsubzPage() {
       });
       setPin("");
       setPinError(null);
+      setBiometricError(null);
       setShowPin(true);
     } catch (err: any) {
-      setApiError(getCleanErrorMessage(err));
+      setApiError(
+        isLikelyOfflineError(err)
+          ? "No internet connection. Check your data or Wi-Fi and try again."
+          : getCleanErrorMessage(err),
+      );
     } finally {
       setPreparingPin(false);
     }
@@ -313,32 +421,77 @@ function PurchaseGsubzPage() {
   const finalizeSuccess = (amount: number) => {
     toast.success("Purchase successful!");
     setSuccessAmount(amount);
-    setShowPin(false);
-    setPin("");
-    setPinContext(null);
+    resetAuthModalState();
     setShowSuccess(true);
     queryClient.invalidateQueries({ queryKey: ["wallet", user?.id] });
     queryClient.invalidateQueries({ queryKey: ["transactions", user?.id] });
   };
 
-  const executePurchaseWithPin = async () => {
-    if (submitting || !pinContext) return;
-    if (!/^\d{6}$/.test(pin)) {
+  const executePurchase = async (mode: "pin" | "biometric") => {
+    if (submitting || biometricInProgress || !pinContext || !user) return;
+
+    if (mode === "biometric") {
+      const status = await getTransactionBiometricStatus();
+      if (!status.enabled) {
+        setBiometricAvailable(false);
+        setShowPinEntry(true);
+        setBiometricReason(
+          status.reason ?? "Biometrics are not enabled for this device.",
+        );
+        setBiometricError(
+          status.reason ??
+            "Biometrics are not enabled for this device. Use your Transaction PIN.",
+        );
+        return;
+      }
+    }
+
+    if (mode === "pin" && !/^\d{6}$/.test(pin)) {
       setPinError("PIN must be exactly 6 digits");
       return;
     }
 
-    setSubmitting(true);
+    if (mode === "pin") setSubmitting(true);
+    else setBiometricInProgress(true);
     setPinError(null);
+    setBiometricError(null);
 
     try {
-      const res = await callEdgeFunction<any>("gsubz-purchase", {
+      const requestBody: Record<string, unknown> = {
         ...pinContext.payload.body,
         category: pinContext.payload.category,
         reference: pinContext.reference,
         expected_amount_charged_ngn: pinContext.preview.amount_charged_ngn,
-        pin,
-      });
+      };
+
+      if (mode === "pin") {
+        requestBody.pin = pin;
+      } else {
+        const canonical = buildCanonicalPurchasePayload({
+          userId: user.id,
+          service: pinContext.payload.category,
+          reference: pinContext.reference,
+          grossAmount: pinContext.preview.amount_charged_ngn,
+          details: pinContext.payload.body,
+        });
+        const payloadHash = await hashCanonicalPayload(canonical);
+
+        const challenge = await createTransactionChallenge({
+          reference: pinContext.reference,
+          payloadHash,
+        });
+
+        const signature = await signTransactionMessage(challenge.signed_message);
+        const deviceId = getDeviceId();
+
+        requestBody.device_id = deviceId;
+        requestBody.challenge_id = challenge.challenge_id;
+        requestBody.nonce = challenge.nonce;
+        requestBody.signature = signature;
+        requestBody.transaction_payload_hash = payloadHash;
+      }
+
+      const res = await callEdgeFunction<any>("gsubz-purchase", requestBody);
 
       if (res?.ok) {
         finalizeSuccess(pinContext.preview.amount_charged_ngn);
@@ -349,23 +502,56 @@ function PurchaseGsubzPage() {
         res?.error || res?.message || "Purchase failed",
       );
 
+      if (
+        cleanMsg.toLowerCase().includes("set up your pin") ||
+        cleanMsg.toLowerCase().includes("no pin")
+      ) {
+        resetAuthModalState();
+        setPinSetupPromptOpen(true);
+        return;
+      }
+
+      if (mode === "biometric" && isBiometricRevocationMessage(cleanMsg)) {
+        await clearBiometricCredential();
+        setBiometricAvailable(false);
+        setShowPinEntry(true);
+        setBiometricReason(cleanMsg);
+        setBiometricError(cleanMsg);
+        return;
+      }
+
       if (cleanMsg.toLowerCase().includes("pin")) {
         setPin("");
         setPinError(cleanMsg);
         return;
       }
 
-      setShowPin(false);
-      setPin("");
-      setPinContext(null);
+      resetAuthModalState();
       setApiError(cleanMsg);
     } catch (err: any) {
-      setShowPin(false);
-      setPin("");
-      setPinContext(null);
-      setApiError(getCleanErrorMessage(err));
+      const cleanMsg = getCleanErrorMessage(err);
+      if (mode === "biometric") {
+        if (isBiometricRevocationMessage(cleanMsg)) {
+          await clearBiometricCredential();
+          setBiometricAvailable(false);
+          setShowPinEntry(true);
+          setBiometricReason(cleanMsg);
+        }
+        setBiometricError(cleanMsg);
+      } else if (cleanMsg.toLowerCase().includes("pin")) {
+        setPin("");
+        setPinError(cleanMsg);
+      } else {
+        resetAuthModalState();
+        setApiError(
+          isLikelyOfflineError(err)
+            ? "No internet connection. Check your data or Wi-Fi and try again."
+            : cleanMsg,
+        );
+      }
     } finally {
       setSubmitting(false);
+      setBiometricInProgress(false);
     }
   };
 
@@ -405,14 +591,18 @@ function PurchaseGsubzPage() {
           pin={pin}
           setPin={setPin}
           pinError={pinError}
+          biometricAvailable={biometricAvailable}
+          biometricReason={biometricReason}
+          biometricInProgress={biometricInProgress}
+          biometricError={biometricError}
+          showPinEntry={showPinEntry}
+          setShowPinEntry={setShowPinEntry}
           submitting={submitting}
-          onPinConfirm={executePurchaseWithPin}
+          onBiometricConfirm={() => void executePurchase("biometric")}
+          onPinConfirm={() => void executePurchase("pin")}
           onCancel={() => {
-            if (submitting) return;
-            setShowPin(false);
-            setPin("");
-            setPinError(null);
-            setPinContext(null);
+            if (submitting || biometricInProgress) return;
+            resetAuthModalState();
           }}
           inputRef={pinInputRef}
         />
@@ -2188,7 +2378,7 @@ function VirtualNumbersFlow({ onReady, busy }: { onReady: (payload: ConfirmPaylo
   );
 }
 
-// ── PIN Auth Modal ───────────────────────────────────────────────────
+// ── PIN + Biometric Auth Modal ───────────────────────────────────────
 function PinAuthModal({
   amount,
   productName,
@@ -2197,7 +2387,14 @@ function PinAuthModal({
   pin,
   setPin,
   pinError,
+  biometricAvailable,
+  biometricReason,
+  biometricInProgress,
+  biometricError,
+  showPinEntry,
+  setShowPinEntry,
   submitting,
+  onBiometricConfirm,
   onPinConfirm,
   onCancel,
   inputRef,
@@ -2209,17 +2406,26 @@ function PinAuthModal({
   pin: string;
   setPin: (v: string) => void;
   pinError: string | null;
+  biometricAvailable: boolean;
+  biometricReason: string | null;
+  biometricInProgress: boolean;
+  biometricError: string | null;
+  showPinEntry: boolean;
+  setShowPinEntry: (v: boolean) => void;
   submitting: boolean;
+  onBiometricConfirm: () => void;
   onPinConfirm: () => void;
   onCancel: () => void;
   inputRef: { current: HTMLInputElement | null };
 }) {
+  const authBusy = submitting || biometricInProgress;
+
   return (
     <div
       role="dialog"
       aria-modal="true"
       className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-black/70 p-0 sm:p-4 backdrop-blur-sm"
-      onClick={() => !submitting && onCancel()}
+      onClick={() => !authBusy && onCancel()}
     >
       <div
         className="w-full max-w-sm overflow-hidden bg-card rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col"
@@ -2249,76 +2455,144 @@ function PinAuthModal({
         </div>
 
         <div className="p-6">
-          <div
-            className="relative flex justify-center gap-2 sm:gap-3 cursor-text"
-            onClick={() => !submitting && inputRef.current?.focus()}
-          >
-            <input
-              ref={inputRef}
-              type="text"
-              inputMode="numeric"
-              maxLength={6}
-              value={pin}
-              onChange={(e) => {
-                const next = e.target.value.replace(/\D/g, "").slice(0, 6);
-                setPin(next);
-                if (next.length === 6) {
-                  e.target.blur();
-                }
-              }}
-              className="absolute inset-0 opacity-0 cursor-pointer"
-              autoFocus
-              aria-label="Transaction PIN"
-              autoComplete="one-time-code"
-              disabled={submitting}
-            />
-            {[...Array(6)].map((_, i) => (
-              <div
-                key={i}
-                className={`w-10 h-12 sm:w-12 sm:h-14 flex items-center justify-center text-xl font-bold rounded-xl border-2 transition-all duration-200 ${
-                  pin.length === i
-                    ? "border-primary bg-primary/5"
-                    : pin.length > i
-                    ? "border-primary/50 bg-primary/10 text-primary"
-                    : "border-border bg-secondary text-foreground"
-                } ${submitting ? "opacity-50" : ""}`}
+          {biometricAvailable && (
+            <>
+              <button
+                type="button"
+                onClick={onBiometricConfirm}
+                disabled={authBusy}
+                className="w-full flex items-center justify-center gap-2 py-3.5 rounded-xl bg-primary text-primary-foreground font-bold shadow-md disabled:opacity-50 hover:bg-primary/90 transition"
               >
-                {pin.length > i ? "•" : ""}
-              </div>
-            ))}
-          </div>
+                {biometricInProgress ? (
+                  <>
+                    <Loader2 className="h-5 w-5 animate-spin" />
+                    Authenticating…
+                  </>
+                ) : (
+                  <>
+                    <Fingerprint className="h-5 w-5" />
+                    Authorize with Biometrics
+                  </>
+                )}
+              </button>
 
-          {pinError && (
+              {!showPinEntry && (
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={() => {
+                    setShowPinEntry(true);
+                    setTimeout(() => inputRef.current?.focus(), 0);
+                  }}
+                  className="mt-3 w-full py-3 rounded-xl border border-border bg-secondary text-sm font-semibold text-foreground hover:bg-secondary/80 transition disabled:opacity-50"
+                >
+                  Authorize with PIN
+                </button>
+              )}
+            </>
+          )}
+
+          {(showPinEntry || !biometricAvailable) && (
+            <div className={biometricAvailable ? "mt-5 pt-5 border-t border-border/60" : ""}>
+              <div
+                className="relative flex justify-center gap-2 sm:gap-3 cursor-text"
+                onClick={() => !authBusy && inputRef.current?.focus()}
+              >
+                <input
+                  ref={inputRef}
+                  type="tel"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
+                  maxLength={6}
+                  value={pin}
+                  onChange={(e) => {
+                    const next = e.target.value.replace(/\D/g, "").slice(0, 6);
+                    setPin(next);
+                    if (next.length === 6) {
+                      e.target.blur();
+                    }
+                  }}
+                  className="absolute inset-0 opacity-0 cursor-pointer"
+                  autoFocus={showPinEntry || !biometricAvailable}
+                  aria-label="Transaction PIN"
+                  autoComplete="one-time-code"
+                  disabled={authBusy}
+                />
+                {[...Array(6)].map((_, i) => (
+                  <div
+                    key={i}
+                    className={`w-10 h-12 sm:w-12 sm:h-14 flex items-center justify-center text-xl font-bold rounded-xl border-2 transition-all duration-200 ${
+                      pin.length === i
+                        ? "border-primary bg-primary/5"
+                        : pin.length > i
+                        ? "border-primary/50 bg-primary/10 text-primary"
+                        : "border-border bg-secondary text-foreground"
+                    } ${authBusy ? "opacity-50" : ""}`}
+                  >
+                    {pin.length > i ? "•" : ""}
+                  </div>
+                ))}
+              </div>
+
+              {!biometricAvailable && biometricReason && (
+                <p className="mt-3 text-center text-xs text-muted-foreground">
+                  {biometricReason}
+                </p>
+              )}
+
+              {(pinError || biometricError) && (
+                <div
+                  role="alert"
+                  className="mt-4 p-3 rounded-lg bg-destructive/10 text-destructive text-sm text-center flex items-center justify-center gap-2"
+                >
+                  <AlertCircle className="h-4 w-4 shrink-0" /> {pinError || biometricError}
+                </div>
+              )}
+
+              <div className="mt-8 flex gap-3">
+                <button
+                  type="button"
+                  disabled={authBusy}
+                  onClick={onCancel}
+                  className="flex-1 py-3 rounded-xl bg-secondary text-foreground font-semibold hover:bg-secondary/80 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={onPinConfirm}
+                  disabled={authBusy || pin.length !== 6}
+                  className="flex-[2] py-3 rounded-xl bg-primary text-primary-foreground font-bold shadow-md disabled:opacity-50 flex items-center justify-center gap-2"
+                >
+                  {submitting ? (
+                    <Loader2 className="h-5 w-5 animate-spin" />
+                  ) : (
+                    "Confirm Payment"
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {biometricAvailable && !showPinEntry && biometricError && (
             <div
               role="alert"
               className="mt-4 p-3 rounded-lg bg-destructive/10 text-destructive text-sm text-center flex items-center justify-center gap-2"
             >
-              <AlertCircle className="h-4 w-4 shrink-0" /> {pinError}
+              <AlertCircle className="h-4 w-4 shrink-0" /> {biometricError}
             </div>
           )}
 
-          <div className="mt-8 flex gap-3">
+          {biometricAvailable && !showPinEntry && (
             <button
               type="button"
-              disabled={submitting}
+              disabled={authBusy}
               onClick={onCancel}
-              className="flex-1 py-3 rounded-xl bg-secondary text-foreground font-semibold hover:bg-secondary/80 disabled:opacity-50"
+              className="mt-4 w-full py-3 rounded-xl bg-secondary text-foreground font-semibold hover:bg-secondary/80 disabled:opacity-50"
             >
               Cancel
             </button>
-            <button
-              type="button"
-              onClick={onPinConfirm}
-              disabled={submitting || pin.length !== 6}
-              className="flex-[2] py-3 rounded-xl bg-primary text-primary-foreground font-bold shadow-md disabled:opacity-50 flex items-center justify-center gap-2"
-            >
-              {submitting ? (
-                <Loader2 className="h-5 w-5 animate-spin" />
-              ) : (
-                "Confirm Payment"
-              )}
-            </button>
-          </div>
+          )}
         </div>
       </div>
     </div>
