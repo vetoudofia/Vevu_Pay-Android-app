@@ -219,14 +219,6 @@ const formatPlanDuration = (duration: Plan["duration"], serviceKey: ServiceKey):
   return null;
 };
 
-/**
- * Normalizes Nigerian phone numbers into canonical 11-digit `0XXXXXXXXXX` when valid.
- * Supports:
- * - 07087690822 (11 digits starting with 0)
- * - 7087690822  (10 digits starting with 7/8/9)
- * - 2347087690822 (13 digits starting with 234)
- * - +2349087690822 (with leading + or spaces/hyphens)
- */
 const normalizeNigerianPhone = (input: string): string | null => {
   const trimmed = input.trim();
   const digits = trimmed.replace(/\D/g, "");
@@ -386,6 +378,7 @@ function PurchasePage() {
   const [biometricAvailable, setBiometricAvailable] = useState(false);
   const [biometricReason, setBiometricReason] = useState<string | null>(null);
   const [biometricInProgress, setBiometricInProgress] = useState(false);
+  const [biometricStatusLoading, setBiometricStatusLoading] = useState(false);
   const [biometricError, setBiometricError] = useState<string | null>(null);
   const [showPinEntry, setShowPinEntry] = useState(false);
 
@@ -445,41 +438,9 @@ function PurchasePage() {
     setBiometricError(null);
     setBiometricReason(null);
     setBiometricInProgress(false);
+    setBiometricStatusLoading(false);
     setShowPinEntry(false);
   };
-
-  useEffect(() => {
-    if (!pinModalOpen) return;
-
-    let cancelled = false;
-    setBiometricAvailable(false);
-    setBiometricReason(null);
-    setBiometricError(null);
-    setBiometricInProgress(false);
-    setShowPinEntry(false);
-
-    (async () => {
-      const status = await getTransactionBiometricStatus();
-      console.info("[Biometric] purchase modal status", status);
-      if (cancelled) return;
-
-      if (!status.enabled) {
-        setBiometricAvailable(false);
-        setShowPinEntry(true);
-        setBiometricReason(
-          status.reason ?? "Biometrics are off for this session/account.",
-        );
-        return;
-      }
-
-      setBiometricAvailable(true);
-      setShowPinEntry(false);
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [pinModalOpen]);
 
   const { data: wallet } = useQuery({
     queryKey: ["wallet", user?.id],
@@ -1096,7 +1057,7 @@ function PurchasePage() {
 
   const submitPurchase = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user || submitInFlightRef.current || loading) return;
+    if (!user || submitInFlightRef.current || loading || biometricStatusLoading) return;
     if (loadingPriceData) {
       toast.error("Please wait while we calculate the final price...");
       return;
@@ -1136,10 +1097,39 @@ function PurchasePage() {
     if (!attemptReferenceRef.current) {
       attemptReferenceRef.current = createAttemptReference(key);
     }
-    setTransactionPin("");
-    setPinError(null);
-    setBiometricError(null);
-    setPinModalOpen(true);
+
+    // Resolve biometric status BEFORE opening the modal so the PIN grid
+    // is never shown first and then cut off.
+    setBiometricStatusLoading(true);
+    try {
+      const status = await getTransactionBiometricStatus();
+      console.info("[Biometric] purchase modal status", status);
+
+      setTransactionPin("");
+      setPinError(null);
+      setBiometricError(null);
+      setBiometricInProgress(false);
+
+      if (!status.enabled) {
+        setBiometricAvailable(false);
+        setShowPinEntry(true);
+        setBiometricReason(
+          status.reason ?? "Biometrics are off for this session/account.",
+        );
+      } else {
+        setBiometricAvailable(true);
+        setBiometricReason(null);
+        setShowPinEntry(false);
+      }
+
+      setBiometricStatusLoading(false);
+      setPinModalOpen(true);
+    } catch {
+      setBiometricStatusLoading(false);
+      setBiometricAvailable(false);
+      setShowPinEntry(true);
+      setPinModalOpen(true);
+    }
   };
 
   const executePurchase = async (mode: "pin" | "biometric") => {
@@ -1149,6 +1139,7 @@ function PurchasePage() {
       const status = await getTransactionBiometricStatus();
       if (!status.enabled) {
         setBiometricAvailable(false);
+        setShowPinEntry(true);
         setBiometricReason(
           status.reason ?? "Biometrics are not enabled for this device.",
         );
@@ -1309,6 +1300,7 @@ function PurchasePage() {
         if (mode === "biometric" && isBiometricRevocationMessage(cleanMsg)) {
           await clearBiometricCredential();
           setBiometricAvailable(false);
+          setShowPinEntry(true);
           setBiometricReason(cleanMsg);
           setBiometricError(cleanMsg);
           return;
@@ -1329,6 +1321,7 @@ function PurchasePage() {
         if (isBiometricRevocationMessage(cleanMsg)) {
           await clearBiometricCredential();
           setBiometricAvailable(false);
+          setShowPinEntry(true);
           setBiometricReason(cleanMsg);
         }
         setBiometricError(cleanMsg);
@@ -1399,7 +1392,7 @@ function PurchasePage() {
   const maxAmount = MAX_AMOUNTS[key];
   const selectedPlan = plans.find((p) => String(p.plan_id) === planId);
   const isPlanBasedService = key === "data" || key === "tv";
-  const authBusy = loading || biometricInProgress;
+  const authBusy = loading || biometricInProgress || biometricStatusLoading;
   const detectedNetworkLabel = detectNetworkName(normalizeNigerianPhone(recipient) ?? recipient);
 
   return (
@@ -2141,6 +2134,7 @@ function PurchasePage() {
               disabled={
                 loading ||
                 checkingPinStatus ||
+                biometricStatusLoading ||
                 loadingPriceData ||
                 (previewingCoupon && !!activeCouponCode) ||
                 isInsufficient
@@ -2149,6 +2143,7 @@ function PurchasePage() {
             >
               {loading ||
               checkingPinStatus ||
+              biometricStatusLoading ||
               loadingPriceData ||
               (previewingCoupon && !!activeCouponCode) ? (
                 <>
@@ -2234,7 +2229,12 @@ function PurchasePage() {
             </div>
 
             <div className="p-6">
-              {biometricAvailable && (
+              {biometricStatusLoading ? (
+                <div className="flex flex-col items-center justify-center py-6 gap-2 text-sm text-muted-foreground">
+                  <Loader2 className="h-6 w-6 animate-spin text-primary" />
+                  <span>Checking authorization options…</span>
+                </div>
+              ) : biometricAvailable ? (
                 <>
                   <button
                     type="button"
@@ -2268,11 +2268,103 @@ function PurchasePage() {
                       Authorize with PIN
                     </button>
                   )}
-                </>
-              )}
 
-              {(showPinEntry || !biometricAvailable) && (
-                <div className={biometricAvailable ? "mt-5 pt-5 border-t border-border/60" : ""}>
+                  {showPinEntry && (
+                    <div className="mt-5 pt-5 border-t border-border/60">
+                      <div
+                        className="relative flex justify-center gap-2 sm:gap-3 cursor-text"
+                        onClick={() => !authBusy && pinInputRef.current?.focus()}
+                      >
+                        <input
+                          ref={pinInputRef}
+                          type="tel"
+                          inputMode="numeric"
+                          pattern="[0-9]*"
+                          maxLength={6}
+                          value={transactionPin}
+                          onChange={(e) => {
+                            setPinError(null);
+                            const next = e.target.value.replace(/\D/g, "").slice(0, 6);
+                            setTransactionPin(next);
+                            if (next.length === 6) {
+                              e.target.blur();
+                            }
+                          }}
+                          className="absolute inset-0 opacity-0 cursor-pointer"
+                          autoFocus
+                          aria-label="Transaction PIN"
+                          autoComplete="one-time-code"
+                          name="vevu_secure_txn_pin"
+                          disabled={authBusy}
+                        />
+                        {[...Array(6)].map((_, i) => (
+                          <div
+                            key={i}
+                            className={`w-10 h-12 sm:w-12 sm:h-14 flex items-center justify-center text-xl font-bold rounded-xl border-2 transition-all duration-200 ${
+                              transactionPin.length === i
+                                ? "border-primary bg-primary/5 shadow-[0_0_0_4px_hsl(var(--primary)/0.1)]"
+                                : transactionPin.length > i
+                                ? "border-primary/50 bg-primary/10 text-primary"
+                                : "border-border bg-secondary text-foreground"
+                            } ${authBusy ? "opacity-50" : ""}`}
+                          >
+                            {transactionPin.length > i ? "•" : ""}
+                          </div>
+                        ))}
+                      </div>
+
+                      {(pinError || biometricError) && (
+                        <div
+                          role="alert"
+                          className="mt-4 p-3 rounded-lg bg-destructive/10 text-destructive text-sm text-center flex items-center justify-center gap-2"
+                        >
+                          <AlertCircle className="h-4 w-4 shrink-0" /> {pinError || biometricError}
+                        </div>
+                      )}
+
+                      <div className="mt-8 flex gap-3">
+                        <button
+                          type="button"
+                          disabled={authBusy}
+                          onClick={closePinModal}
+                          className="flex-1 py-3 rounded-xl bg-secondary text-foreground font-semibold hover:bg-secondary/80 transition disabled:opacity-50"
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="button"
+                          onClick={confirmPurchase}
+                          disabled={authBusy || transactionPin.length !== 6}
+                          className="flex-[2] py-3 rounded-xl bg-primary text-primary-foreground font-bold shadow-md disabled:opacity-50 flex items-center justify-center gap-2 transition"
+                        >
+                          {loading ? <Loader2 className="h-5 w-5 animate-spin" /> : "Confirm Payment"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {!showPinEntry && biometricError && (
+                    <div
+                      role="alert"
+                      className="mt-4 p-3 rounded-lg bg-destructive/10 text-destructive text-sm text-center flex items-center justify-center gap-2"
+                    >
+                      <AlertCircle className="h-4 w-4 shrink-0" /> {biometricError}
+                    </div>
+                  )}
+
+                  {!showPinEntry && (
+                    <button
+                      type="button"
+                      disabled={authBusy}
+                      onClick={closePinModal}
+                      className="mt-4 w-full py-3 rounded-xl bg-secondary text-foreground font-semibold hover:bg-secondary/80 transition disabled:opacity-50"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </>
+              ) : (
+                <div>
                   <div
                     className="relative flex justify-center gap-2 sm:gap-3 cursor-text"
                     onClick={() => !authBusy && pinInputRef.current?.focus()}
@@ -2293,7 +2385,7 @@ function PurchasePage() {
                         }
                       }}
                       className="absolute inset-0 opacity-0 cursor-pointer"
-                      autoFocus={showPinEntry || !biometricAvailable}
+                      autoFocus
                       aria-label="Transaction PIN"
                       autoComplete="one-time-code"
                       name="vevu_secure_txn_pin"
@@ -2315,7 +2407,7 @@ function PurchasePage() {
                     ))}
                   </div>
 
-                  {!biometricAvailable && biometricReason && (
+                  {biometricReason && (
                     <p className="mt-3 text-center text-xs text-muted-foreground">
                       {biometricReason}
                     </p>
@@ -2349,26 +2441,6 @@ function PurchasePage() {
                     </button>
                   </div>
                 </div>
-              )}
-
-              {biometricAvailable && !showPinEntry && biometricError && (
-                <div
-                  role="alert"
-                  className="mt-4 p-3 rounded-lg bg-destructive/10 text-destructive text-sm text-center flex items-center justify-center gap-2"
-                >
-                  <AlertCircle className="h-4 w-4 shrink-0" /> {biometricError}
-                </div>
-              )}
-
-              {biometricAvailable && !showPinEntry && (
-                <button
-                  type="button"
-                  disabled={authBusy}
-                  onClick={closePinModal}
-                  className="mt-4 w-full py-3 rounded-xl bg-secondary text-foreground font-semibold hover:bg-secondary/80 transition disabled:opacity-50"
-                >
-                  Cancel
-                </button>
               )}
             </div>
           </div>
