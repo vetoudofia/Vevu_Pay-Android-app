@@ -6,7 +6,17 @@ import { supabase } from "@/lib/supabase";
 const DEVICE_ID_STORAGE_KEY = "vevupay_device_id";
 const APP_VERSION = import.meta.env.VITE_APP_VERSION || "1.0.0";
 
+export const PUSH_RECEIVED_EVENT = "vevupay:push-received";
+
+export interface PushReceivedDetail {
+  title: string;
+  body: string;
+  data: Record<string, unknown>;
+}
+
 let deviceRegistrationInFlight: Promise<string | null> | null = null;
+let pushListenersInitInFlight: Promise<void> | null = null;
+let pushListenersAttached = false;
 
 function getStoredDeviceId(): string | null {
   try {
@@ -204,4 +214,47 @@ export async function enableAndroidPushNotifications(): Promise<{
 
   await registerFcmTokenForDevice(deviceId);
   return { enabled: true };
+}
+
+/**
+ * Attaches Capacitor push listeners once for foreground notifications
+ * (dispatched as a DOM event for the React toast bridge) and tap routing.
+ */
+export async function attachPushNotificationListeners(
+  onNavigate?: (path: string) => void,
+): Promise<void> {
+  if (!Capacitor.isNativePlatform() || pushListenersAttached) return;
+  if (pushListenersInitInFlight) return pushListenersInitInFlight;
+
+  pushListenersInitInFlight = (async () => {
+    await PushNotifications.addListener("pushNotificationReceived", (notification) => {
+      const detail: PushReceivedDetail = {
+        title: notification.title || "VevuPay",
+        body: notification.body || "",
+        data: (notification.data as Record<string, unknown>) || {},
+      };
+      window.dispatchEvent(new CustomEvent<PushReceivedDetail>(PUSH_RECEIVED_EVENT, { detail }));
+    });
+
+    await PushNotifications.addListener("pushNotificationActionPerformed", (event) => {
+      const rawData = event.notification?.data as Record<string, unknown> | undefined;
+      const link = rawData?.link;
+      if (
+        onNavigate &&
+        typeof link === "string" &&
+        link.startsWith("/") &&
+        !link.startsWith("//")
+      ) {
+        onNavigate(link);
+      }
+    });
+
+    pushListenersAttached = true;
+  })();
+
+  try {
+    await pushListenersInitInFlight;
+  } finally {
+    pushListenersInitInFlight = null;
+  }
 }
